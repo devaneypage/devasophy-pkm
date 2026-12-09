@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { eq, and, or, like, desc, asc, between, count, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
@@ -878,214 +879,143 @@ export async function deleteGoal(userId: number, goalId: number) {
 }
 
 // ============================================================================
-// Projects Module (Action Layer)
+// Projects and Tasks (Action Layer)
 // ============================================================================
 
-export async function createProject(
-  userId: number,
-  data: {
-    title: string;
-    description?: string;
-    categoryId?: number;
-    startDate?: Date;
-    endDate?: Date;
-    tags?: string;
-    zettelkastenId?: string;
-  }
-) {
+type ActionDatabase = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+type ActionTransaction = Parameters<Parameters<ActionDatabase["transaction"]>[0]>[0];
+
+async function requireOwnedActionAnchor(tx: ActionTransaction, table: typeof projects | typeof tasks | typeof taxonomyCategories, userId: number, id: number) {
+  const [record] = await tx.select({ id: table.id }).from(table)
+    .where(and(eq(table.userId, userId), eq(table.id, id))).limit(1).for("update");
+  if (!record) throw new TRPCError({ code: "NOT_FOUND", message: "Record not found in your workspace" });
+}
+
+async function validateActionAnchors(tx: ActionTransaction, userId: number, data: { categoryId?: number | null; projectId?: number | null }) {
+  if (data.categoryId != null) await requireOwnedActionAnchor(tx, taxonomyCategories, userId, data.categoryId);
+  if (data.projectId != null) await requireOwnedActionAnchor(tx, projects, userId, data.projectId);
+}
+
+export async function createProject(userId: number, data: {
+  title: string; description?: string; categoryId?: number | null;
+  startDate?: Date | null; endDate?: Date | null; tags?: string; zettelkastenId?: string;
+}) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
   const { v4: uuidv4 } = await import("uuid");
-  const result = await db.insert(projects).values({
-    userId,
-    uuid: uuidv4(),
-    title: data.title,
-    description: data.description,
-    categoryId: data.categoryId,
-    startDate: data.startDate,
-    endDate: data.endDate,
-    tags: data.tags,
-    zettelkastenId: data.zettelkastenId,
+  return db.transaction(async tx => {
+    await validateActionAnchors(tx, userId, data);
+    return tx.insert(projects).values({ ...data, userId, uuid: uuidv4() });
   });
-
-  return result;
 }
 
 export async function getProject(userId: number, projectId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  return db
-    .select()
-    .from(projects)
-    .where(and(eq(projects.userId, userId), eq(projects.id, projectId)))
-    .limit(1)
-    .then((rows) => rows[0]);
+  return db.select().from(projects).where(and(eq(projects.userId, userId), eq(projects.id, projectId)))
+    .limit(1).then(rows => rows[0]);
 }
 
 export async function listProjects(userId: number, filters?: { status?: string }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
   const conditions = [eq(projects.userId, userId)];
   if (filters?.status) conditions.push(eq(projects.status, filters.status as any));
   return db.select().from(projects).where(and(...conditions)).orderBy(desc(projects.createdAt));
 }
 
-export async function updateProject(
-  userId: number,
-  projectId: number,
-  data: Partial<{
-    title: string;
-    description: string;
-    status: "active" | "completed" | "archived" | "on-hold";
-    startDate: Date;
-    endDate: Date;
-    tags: string;
-  }>
-) {
+export async function updateProject(userId: number, projectId: number, data: Partial<{
+  title: string; description: string; categoryId: number | null;
+  status: "active" | "completed" | "archived" | "on-hold";
+  startDate: Date | null; endDate: Date | null; tags: string;
+}>) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  const updateData: Record<string, any> = { updatedAt: new Date() };
-  if (data.title !== undefined) updateData.title = data.title;
-  if (data.description !== undefined) updateData.description = data.description;
-  if (data.status !== undefined) updateData.status = data.status;
-  if (data.startDate !== undefined) updateData.startDate = data.startDate;
-  if (data.endDate !== undefined) updateData.endDate = data.endDate;
-  if (data.tags !== undefined) updateData.tags = data.tags;
-
-  return db
-    .update(projects)
-    .set(updateData)
-    .where(and(eq(projects.userId, userId), eq(projects.id, projectId)));
+  return db.transaction(async tx => {
+    await requireOwnedActionAnchor(tx, projects, userId, projectId);
+    await validateActionAnchors(tx, userId, data);
+    return tx.update(projects).set({ ...data, updatedAt: new Date() })
+      .where(and(eq(projects.userId, userId), eq(projects.id, projectId)));
+  });
 }
 
 export async function deleteProject(userId: number, projectId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  return db
-    .delete(projects)
-    .where(and(eq(projects.userId, userId), eq(projects.id, projectId)));
+  return db.transaction(async tx => {
+    await requireOwnedActionAnchor(tx, projects, userId, projectId);
+    await tx.update(tasks).set({ projectId: null }).where(and(eq(tasks.userId, userId), eq(tasks.projectId, projectId)));
+    await tx.update(tasks).set({ linkedProjectId: null }).where(and(eq(tasks.userId, userId), eq(tasks.linkedProjectId, projectId)));
+    await tx.update(goals).set({ linkedProjectId: null }).where(and(eq(goals.userId, userId), eq(goals.linkedProjectId, projectId)));
+    return tx.delete(projects).where(and(eq(projects.userId, userId), eq(projects.id, projectId)));
+  });
 }
 
-// ============================================================================
-// Tasks Module (Action Layer)
-// ============================================================================
-
-export async function createTask(
-  userId: number,
-  data: {
-    title: string;
-    description?: string;
-    categoryId?: number;
-    projectId?: number;
-    status?: string;
-    priority?: string;
-    dueDate?: Date;
-    tags?: string;
-    zettelkastenId?: string;
-  }
-) {
+export async function createTask(userId: number, data: {
+  title: string; description?: string; categoryId?: number | null; projectId?: number | null;
+  status?: "todo" | "in-progress" | "completed" | "blocked";
+  priority?: "low" | "medium" | "high" | "urgent";
+  dueDate?: Date | null; tags?: string; zettelkastenId?: string;
+}) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
   const { v4: uuidv4 } = await import("uuid");
-  const result = await db.insert(tasks).values({
-    userId,
-    uuid: uuidv4(),
-    title: data.title,
-    description: data.description,
-    categoryId: data.categoryId,
-    projectId: data.projectId,
-    status: (data.status || "todo") as any,
-    priority: (data.priority || "medium") as any,
-    dueDate: data.dueDate,
-    tags: data.tags,
-    zettelkastenId: data.zettelkastenId,
+  return db.transaction(async tx => {
+    await validateActionAnchors(tx, userId, data);
+    return tx.insert(tasks).values({ ...data, userId, uuid: uuidv4(),
+      linkedProjectId: data.projectId ?? null,
+      completedDate: data.status === "completed" ? new Date() : null,
+    });
   });
-
-  return result;
 }
 
 export async function getTask(userId: number, taskId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  return db
-    .select()
-    .from(tasks)
-    .where(and(eq(tasks.userId, userId), eq(tasks.id, taskId)))
-    .limit(1)
-    .then((rows) => rows[0]);
+  return db.select().from(tasks).where(and(eq(tasks.userId, userId), eq(tasks.id, taskId)))
+    .limit(1).then(rows => rows[0]);
 }
 
-export async function listTasks(
-  userId: number,
-  filters?: { projectId?: number; status?: string; priority?: string }
-) {
+export async function listTasks(userId: number, filters?: { projectId?: number; status?: string; priority?: string }) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  const conditions = [eq(tasks.userId, userId)];
-
   if (filters?.projectId) {
-    conditions.push(eq(tasks.projectId, filters.projectId));
+    const project = await getProject(userId, filters.projectId);
+    if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found in your workspace" });
   }
-  if (filters?.status) {
-    conditions.push(eq(tasks.status, filters.status as any));
-  }
-  if (filters?.priority) {
-    conditions.push(eq(tasks.priority, filters.priority as any));
-  }
-
-  return db
-    .select()
-    .from(tasks)
-    .where(and(...conditions))
-    .orderBy(asc(tasks.dueDate), desc(tasks.createdAt));
+  const conditions = [eq(tasks.userId, userId)];
+  if (filters?.projectId) conditions.push(eq(tasks.projectId, filters.projectId));
+  if (filters?.status) conditions.push(eq(tasks.status, filters.status as any));
+  if (filters?.priority) conditions.push(eq(tasks.priority, filters.priority as any));
+  return db.select().from(tasks).where(and(...conditions)).orderBy(asc(tasks.dueDate), desc(tasks.createdAt));
 }
 
-export async function updateTask(
-  userId: number,
-  taskId: number,
-  data: Partial<{
-    title: string;
-    description: string;
-    status: "todo" | "in-progress" | "completed" | "blocked";
-    priority: "low" | "medium" | "high" | "urgent";
-    dueDate: Date;
-    completedDate: Date;
-    tags: string;
-  }>
-) {
+export async function updateTask(userId: number, taskId: number, data: Partial<{
+  title: string; description: string; categoryId: number | null; projectId: number | null;
+  status: "todo" | "in-progress" | "completed" | "blocked";
+  priority: "low" | "medium" | "high" | "urgent";
+  dueDate: Date | null; completedDate: Date | null; tags: string;
+}>) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  const updateData: Record<string, any> = { updatedAt: new Date() };
-  if (data.title !== undefined) updateData.title = data.title;
-  if (data.description !== undefined) updateData.description = data.description;
-  if (data.status !== undefined) updateData.status = data.status;
-  if (data.priority !== undefined) updateData.priority = data.priority;
-  if (data.dueDate !== undefined) updateData.dueDate = data.dueDate;
-  if (data.completedDate !== undefined) updateData.completedDate = data.completedDate;
-  if (data.tags !== undefined) updateData.tags = data.tags;
-
-  return db
-    .update(tasks)
-    .set(updateData)
-    .where(and(eq(tasks.userId, userId), eq(tasks.id, taskId)));
+  return db.transaction(async tx => {
+    await requireOwnedActionAnchor(tx, tasks, userId, taskId);
+    await validateActionAnchors(tx, userId, data);
+    const changes = { ...data, updatedAt: new Date() };
+    if (data.projectId !== undefined) Object.assign(changes, { linkedProjectId: data.projectId });
+    if (data.status !== undefined && data.status !== "completed") changes.completedDate = null;
+    else if (data.status === "completed" && data.completedDate === undefined) changes.completedDate = new Date();
+    return tx.update(tasks).set(changes).where(and(eq(tasks.userId, userId), eq(tasks.id, taskId)));
+  });
 }
 
 export async function deleteTask(userId: number, taskId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-
-  return db
-    .delete(tasks)
-    .where(and(eq(tasks.userId, userId), eq(tasks.id, taskId)));
+  return db.transaction(async tx => {
+    await requireOwnedActionAnchor(tx, tasks, userId, taskId);
+    return tx.delete(tasks).where(and(eq(tasks.userId, userId), eq(tasks.id, taskId)));
+  });
 }
 
 // ============================================================================

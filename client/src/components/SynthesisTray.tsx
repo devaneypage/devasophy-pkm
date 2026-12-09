@@ -6,6 +6,8 @@ import { Card } from "@/components/ui/card";
 import { MIN_SYNTHESIS_RECORDS, MAX_SYNTHESIS_RECORDS, useSynthesisTray } from "@/contexts/SynthesisContext";
 import type { MultiRecordSynthesisResponse, SynthesisFinding, SynthesisRecordReference } from "@shared/insights";
 
+import { toast } from "sonner";
+
 type AnalyzeInput = { sources: SynthesisRecordReference[] };
 type AnalysisRequest = { generation: number; selectionSignature: string };
 
@@ -58,6 +60,13 @@ export default function SynthesisTray() {
   const currentSelection = useRef(selectionSignature);
   const requestGeneration = useRef(0);
   const requests = useRef(new WeakMap<AnalyzeInput, AnalysisRequest>());
+  const loadingToast = useRef<string | number | null>(null);
+
+  const dismissLoading = () => {
+    if (loadingToast.current === null) return;
+    toast.dismiss(loadingToast.current);
+    loadingToast.current = null;
+  };
 
   const isCurrentRequest = (input: AnalyzeInput) => {
     const request = requests.current.get(input);
@@ -68,16 +77,21 @@ export default function SynthesisTray() {
     onSuccess: (data, input) => {
       if (!isCurrentRequest(input)) return;
       requests.current.delete(input);
+      dismissLoading();
       setResult(data);
       setErrorMessage(null);
       setIsAnalyzing(false);
       setExpanded(true);
+      toast.success("Synthesis complete.");
     },
     onError: (error, input) => {
       if (!isCurrentRequest(input)) return;
       requests.current.delete(input);
+      dismissLoading();
       setIsAnalyzing(false);
-      setErrorMessage(error.message || "The selected records could not be synthesized.");
+      const message = error.message || "The selected records could not be synthesized.";
+      setErrorMessage(message);
+      toast.error(message);
     },
   });
 
@@ -88,7 +102,10 @@ export default function SynthesisTray() {
     setResult(null);
     setErrorMessage(null);
     setIsAnalyzing(false);
-    return () => { requestGeneration.current += 1; };
+    return () => {
+      requestGeneration.current += 1;
+      dismissLoading();
+    };
   }, [selectionSignature]);
 
   const sourceNames = useMemo(
@@ -107,11 +124,12 @@ export default function SynthesisTray() {
     requests.current.set(input, { generation: ++requestGeneration.current, selectionSignature });
     setErrorMessage(null);
     setIsAnalyzing(true);
+    loadingToast.current = toast.loading("Synthesizing selected records…");
     analyzeMutation.mutate(input);
   };
 
   return (
-    <aside className="synthesis-tray fixed bottom-4 right-4 z-50 w-[min(30rem,calc(100vw-2rem))]" aria-label="Multi-record synthesis tray">
+    <aside className="synthesis-tray fixed bottom-4 right-4 z-50 w-[min(30rem,calc(100vw-2rem))]" aria-label="Multi-record synthesis tray" aria-busy={isAnalyzing}>
       <Card className="synthesis-panel overflow-hidden rounded-[1.4rem] border-2 border-black bg-[#fffdf8] shadow-[0_16px_40px_rgba(19,36,63,0.18)]">
         <div className="flex items-center justify-between gap-3 border-b border-black/10 bg-[#0f766e] px-4 py-3 text-white">
           <button type="button" onClick={() => setExpanded((current) => !current)} className="flex min-w-0 items-center gap-3 text-left" aria-expanded={expanded}>
@@ -123,6 +141,13 @@ export default function SynthesisTray() {
           </button>
           <Button type="button" variant="ghost" onClick={() => clearSelections()} className="h-9 rounded-full px-3 text-xs font-semibold text-white hover:bg-white/15 hover:text-white">Clear</Button>
         </div>
+
+        {isAnalyzing ? (
+          <div role="status" aria-live="polite" className="synthesis-state flex items-center gap-2 border-b border-black/10 bg-[#f7fbfa] px-4 py-3 text-sm text-[#0f766e]">
+            <RefreshCw aria-hidden="true" className="h-4 w-4 shrink-0 motion-safe:animate-spin" />
+            Synthesizing selected records…
+          </div>
+        ) : null}
 
         {expanded ? (
           <div className="synthesis-reveal max-h-[70vh] space-y-4 overflow-y-auto p-4">
@@ -141,7 +166,7 @@ export default function SynthesisTray() {
             ) : null}
 
             <Button type="button" onClick={analyze} disabled={!ready || isAnalyzing} className="synthesis-action w-full rounded-full border-2 border-black bg-[#f26a3d] text-white shadow-none hover:bg-[#db5730]">
-              {isAnalyzing ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+              {isAnalyzing ? <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4 motion-safe:animate-spin" /> : <Sparkles aria-hidden="true" className="mr-2 h-4 w-4" />}
               {result ? "Refresh synthesis" : "Synthesize selected records"}
               <ArrowRight className="ml-2 h-4 w-4" />
             </Button>

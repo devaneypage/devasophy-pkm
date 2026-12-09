@@ -644,13 +644,30 @@ Identify which request or route returns the unexpected HTML payload
 
 ## Requested six-item roadmap — source-audited status, 2026-12-09
 
-Current preview verification: 486 tests across 43 files; TypeScript, production build, bundle guard and clean diff passed. Desktop/mobile fixtures covered Notebook, Lexicon and Writing Studio backlinks with keyboard source navigation and zero page errors. Production publishing is separate.
+Repair baseline verification: 486 tests across 43 files; TypeScript, production build, bundle guard and clean diff passed. Desktop/mobile fixtures covered Notebook, Lexicon and Writing Studio backlinks with keyboard source navigation and zero page errors. Production publishing is separate.
 
 - [x] Formalize semantic-link direction and backlink behavior for Notebook, Lexicon and documents.
 - [x] Add reusable incoming/outgoing link UI to those record views.
-- [ ] Connect Projects and Tasks to knowledge records through reachable workspaces and owned reference editors; schema fields alone are not completion.
+- [ ] Complete the broader Action chain: Ideas → Goals → Projects → Tasks, progress and extended relationships.
+  - [x] First increment: activate Projects/Tasks list and detail routes with owned Notebook/Lexicon/document reference editors, exact navigation, reassignment and null clearing.
 - [ ] Persist AI syntheses with source provenance and explicit save/reopen/export.
 - [ ] Add knowledge-region and Johnny Decimal category drill-downs.
 - [ ] Create a dedicated Editorial Hub documentation surface.
 
-Older checked Action-phase entries describe historical source work, not current route reachability. The four unfinished items above remain proposed scope; this repair checkpoint does not claim they are deployed.
+Older checked Action-phase entries describe historical source work. The 2026-12-09 backup/Action increment activates Projects and Tasks, but broader chain/progress work remains unfinished. The other three roadmap features remain unimplemented; production identity is verified separately.
+
+## Backup, Action references and interaction feedback — 2026-12-09
+
+- [x] Add a versioned full JSON archive covering all 20 source collections, relationships, taxonomy, identifiers and archived states.
+- [x] Add whole-file validation, read-only preview and explicitly confirmed transactional additive-copy restore; never replace current records.
+- [x] Remap integer IDs, collision-prone unique identifiers and typed relationships; preserve structured Commonplace data and owned ancillary history.
+- [x] Keep existing workspace settings on conflict and report skips; document attachment and browser-local exclusions.
+- [x] Activate Projects/Tasks workspaces and saved-reference selection/opening/clearing for Notebook, Lexicon and documents.
+- [x] Validate Action/category/project ownership and support project reassignment, date/category clearing and Task completion-date reset.
+- [x] Add current-request-only AI toasts, explicit dedup feedback and accessible reduced-motion loading states.
+- [x] Correct misleading legacy Notebook export scope and link full backup recovery.
+- [x] Restore scrolling in the expanded/collapsed sidebar so the added Operations entries do not clip earlier tools.
+- [x] Verify 639 tests across 54 files, TypeScript, production build, 21-route bundle guard and clean diff; 14 desktop/mobile fixture checks passed with 79 intercepted API requests and zero page errors.
+- [x] Save the verified managed checkpoint for this backup/Action/feedback increment.
+
+Restore is additive, not a replacement or deduplicating replay. Integer database IDs change. UUIDs/Zettelkasten IDs are retained only when globally available; collisions are remapped. Existing preferences are kept. Limits are 20 MiB and 25,000 source rows per archive; export fails explicitly rather than truncating. External file bytes and browser-local settings are not included. No live restore/mutation or model call is used for verification.

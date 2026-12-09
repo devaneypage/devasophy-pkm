@@ -24,7 +24,7 @@ import {
 import { getLoginUrl } from "@/const";
 import { useIsMobile } from "@/hooks/useMobile";
 import { HOMEPAGE_SEO, useHomepageSeo } from "@/hooks/useHomepageSeo";
-import { Download, FolderOpen, Grid2x2, LibraryBig, LogOut, PanelLeft, Search, Settings2, Upload } from "lucide-react";
+import { Download, FolderOpen, Grid2x2, HardDriveDownload, LibraryBig, ListChecks, LogOut, PanelLeft, Search, Settings2, Upload } from "lucide-react";
 import {
   CategoriesIcon,
   EssaysIcon,
@@ -62,6 +62,9 @@ const menuGroups = [
     label: "Operations",
     items: [
       { icon: FolderOpen, label: "Goals", path: "/goals", accent: "#f03878" },
+      { icon: FolderOpen, label: "Projects", path: "/projects", accent: "#56c5ea" },
+      { icon: ListChecks, label: "Tasks", path: "/tasks", accent: "#bfd73d" },
+      { icon: HardDriveDownload, label: "Backup & restore", path: "/backup", accent: "#56c5ea" },
       { icon: Upload, label: "Import", path: "/bulk-import", accent: "#f03878" },
       { icon: Download, label: "Export", path: "/export", accent: "#56c5ea" },
       { icon: Grid2x2, label: "Deduplication", path: "/deduplication", accent: "#bfd73d" },
@@ -179,7 +182,7 @@ function DashboardLayoutContent({
   };
 
   const visibleMenuItems = menuItems.filter((item) => (item.path === "/commonplace" ? commonplaceEnabled : true));
-  const activeMenuItem = visibleMenuItems.find((item) => item.path === location) ?? visibleMenuItems[0] ?? menuItems[0];
+  const activeMenuItem = visibleMenuItems.find((item) => (item.path === location || (item.path !== "/" && location.startsWith(`${item.path}/`)))) ?? visibleMenuItems[0] ?? menuItems[0];
 
   useEffect(() => {
     if (isCollapsed) {
@@ -252,9 +255,9 @@ function DashboardLayoutContent({
             </div>
           </SidebarHeader>
 
-          <SidebarContent className="dev-sidebar-panel relative gap-0 overflow-hidden">
+          <SidebarContent className="dev-sidebar-panel relative gap-0 overflow-y-auto overflow-x-hidden group-data-[collapsible=icon]:overflow-auto">
             <div className="absolute inset-x-0 bottom-0 h-28 dev-sidebar-pattern" />
-            <div className="relative z-10 flex h-full flex-col">
+            <div className="relative z-10 flex min-h-full shrink-0 flex-col">
               <div className="space-y-2 px-3 py-3">
                 {menuGroups.map((group) => {
                   const groupItems = group.items.filter((item) => (item.path === "/commonplace" ? commonplaceEnabled : true));
@@ -263,9 +266,10 @@ function DashboardLayoutContent({
                       {!isCollapsed && <p className="atelier-nav-label">{group.label}</p>}
                       <SidebarMenu>
                         {groupItems.map((item) => {
+                          const matchesPath = location === item.path || (item.path !== "/" && location.startsWith(`${item.path}/`));
                           const isActive = currentModule
-                            ? pathToModule[item.path] === currentModule || location === item.path
-                            : location === item.path;
+                            ? pathToModule[item.path] === currentModule || matchesPath
+                            : matchesPath;
 
                           return (
                             <SidebarMenuItem key={item.label}>

@@ -1,8 +1,9 @@
 import React from "react";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mock = vi.hoisted(() => ({ query: vi.fn() }));
+const mock = vi.hoisted(() => ({ query: vi.fn(), refetch: vi.fn(), toast: { loading: vi.fn(), success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: mock.toast }));
 vi.mock("@/lib/trpc", () => ({
   trpc: { links: { forRecord: { useQuery: mock.query } } },
 }));
@@ -45,6 +46,8 @@ const incoming = {
 
 beforeEach(() => {
   mock.query.mockReset();
+  mock.refetch.mockReset();
+  Object.values(mock.toast).forEach(mock => mock.mockReset());
   mock.query.mockReturnValue({
     data: [outgoing, incoming],
     isLoading: false,
@@ -54,6 +57,39 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("RecordLinks", () => {
+  it("offers an accessible quiet retry, locks double submission and retains safe inline errors", async () => {
+    let reject!: (error: Error) => void;
+    mock.refetch.mockReturnValue(new Promise((_resolve, decline) => { reject = decline; }));
+    mock.query.mockReturnValue({ data: [outgoing], error: new Error("PRIVATE server error"), isLoading: false, refetch: mock.refetch });
+    render(<RecordLinks recordType="notebook" recordId={1} />);
+    const retry = screen.getByRole("button", { name: "Retry loading links" }) as HTMLButtonElement;
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(mock.refetch).toHaveBeenCalledTimes(1);
+    expect(retry.disabled).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain("Loading links");
+    expect(screen.queryByRole("link")).toBeNull();
+    await act(async () => { reject(new Error("PRIVATE retry error")); });
+    expect(screen.getByRole("alert").textContent).toContain("Could not load links");
+    expect(screen.queryByText(/PRIVATE/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Retry loading links" }) as HTMLButtonElement).disabled).toBe(false);
+    Object.values(mock.toast).forEach(mock => expect(mock).not.toHaveBeenCalled());
+  });
+
+  it("does not let an obsolete retry end the new record's retry", async () => {
+    const completions: Array<() => void> = [];
+    mock.refetch.mockImplementation(() => new Promise<void>(resolve => { completions.push(resolve); }));
+    mock.query.mockReturnValue({ error: new Error("failure"), isLoading: false, refetch: mock.refetch });
+    const view = render(<RecordLinks recordType="notebook" recordId={1} />);
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading links" }));
+    view.rerender(<RecordLinks recordType="document" recordId={2} />);
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading links" }));
+    await act(async () => { completions[0](); });
+    expect(screen.getByRole("status")).toBeTruthy();
+    await act(async () => { completions[1](); });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("queries the current endpoint and renders outgoing and incoming navigable labels", () => {
     render(<RecordLinks recordType="notebook" recordId={1} />);
     expect(mock.query).toHaveBeenCalledWith(
@@ -141,6 +177,9 @@ describe("RecordLinks", () => {
     render(<RecordLinks recordType="notebook" recordId={1} />);
     expect(screen.getByRole("status").textContent).toContain("Loading links");
     expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByRole("status").querySelector("svg")?.getAttribute("class")).toContain("motion-safe:animate-spin");
+    expect(screen.getByRole("status").querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    Object.values(mock.toast).forEach(mock => expect(mock).not.toHaveBeenCalled());
   });
 
   it("announces errors without exposing raw server messages", () => {

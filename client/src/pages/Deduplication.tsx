@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { trpc } from "@/lib/trpc";
 import { AlertCircle, Archive, GitMerge, RefreshCw, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
 type ActionType = "merge" | "archive" | "delete";
+type PendingOperation = { toastId: string | number; action?: ActionType };
 
 const moduleLabels: Record<string, string> = {
   commonplace: "Commonplace",
@@ -34,18 +36,48 @@ export default function Deduplication() {
   const [selectedTargets, setSelectedTargets] = useState<Record<string, string[]>>({});
   const [selectedActions, setSelectedActions] = useState<Record<string, ActionType>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState(false);
+  const [pendingGroups, setPendingGroups] = useState<Record<string, ActionType>>({});
+  const [isRescanning, setIsRescanning] = useState(false);
+  const resolutionRequests = useRef(new Map<string, PendingOperation>());
+  const scanRequest = useRef<PendingOperation | null>(null);
 
   const groupsQuery = trpc.deduplication.scan.useQuery();
-  const resolveMutation = trpc.deduplication.resolve.useMutation({
-    onSuccess: (result) => {
-      const skipped = result.skippedTargetKeys?.length ?? 0;
-      setStatusMessage(skipped ? `${skipped} selected target${skipped === 1 ? " was" : "s were"} already resolved elsewhere. The workspace has been refreshed.` : `Applied ${result.action} to ${result.targetKeys.length} duplicate record${result.targetKeys.length === 1 ? "" : "s"}.`);
-      void groupsQuery.refetch();
-    },
-    onError: (error) => {
-      setStatusMessage(error.message);
-    },
-  });
+  const resolveMutation = trpc.deduplication.resolve.useMutation();
+
+  useLayoutEffect(() => () => {
+    resolutionRequests.current.forEach(request => toast.dismiss(request.toastId));
+    resolutionRequests.current.clear();
+    if (scanRequest.current) toast.dismiss(scanRequest.current.toastId);
+    scanRequest.current = null;
+  }, []);
+
+  const rescan = async () => {
+    if (scanRequest.current || groupsQuery.isFetching) return;
+    const request = { toastId: toast.loading("Scanning for duplicates…") };
+    scanRequest.current = request;
+    setIsRescanning(true);
+    setStatusMessage(null);
+    try {
+      const result = await groupsQuery.refetch();
+      if (scanRequest.current !== request) return;
+      if (result?.error) throw result.error;
+      toast.dismiss(request.toastId);
+      toast.success("Duplicate scan complete.");
+    } catch (error) {
+      if (scanRequest.current !== request) return;
+      const message = error instanceof Error ? error.message : "Unable to complete the duplicate scan. Please try again.";
+      toast.dismiss(request.toastId);
+      toast.error(message);
+      setStatusMessage(message);
+      setStatusError(true);
+    } finally {
+      if (scanRequest.current === request) {
+        scanRequest.current = null;
+        setIsRescanning(false);
+      }
+    }
+  };
 
   const groups = groupsQuery.data ?? [];
 
@@ -83,20 +115,49 @@ export default function Deduplication() {
   };
 
   const applyAction = async (group: any) => {
+    if (resolutionRequests.current.has(group.id)) return;
     const canonicalKey = getCanonicalKey(group);
     const action = getAction(group);
     const targetKeys = getTargetKeys(group).filter((key: string) => key !== canonicalKey);
 
     if (targetKeys.length === 0) {
       setStatusMessage("Select at least one non-canonical record before applying an action.");
+      setStatusError(true);
       return;
     }
 
-    await resolveMutation.mutateAsync({
-      canonicalKey,
-      targetKeys,
-      action,
-    });
+    const request = { toastId: toast.loading(`Applying ${action}…`), action };
+    resolutionRequests.current.set(group.id, request);
+    setPendingGroups(current => ({ ...current, [group.id]: action }));
+    setStatusMessage(null);
+    try {
+      const result = await resolveMutation.mutateAsync({ canonicalKey, targetKeys, action });
+      if (resolutionRequests.current.get(group.id) !== request) return;
+      const skipped = result.skippedTargetKeys?.length ?? 0;
+      const message = skipped ? `${skipped} selected target${skipped === 1 ? " was" : "s were"} already resolved elsewhere. The workspace has been refreshed.` : `Applied ${result.action} to ${result.targetKeys.length} duplicate record${result.targetKeys.length === 1 ? "" : "s"}.`;
+      setStatusMessage(message);
+      setStatusError(false);
+      toast.dismiss(request.toastId);
+      toast.success(message);
+      // Query feedback remains inline; do not duplicate resolution notifications for its refresh.
+      void groupsQuery.refetch().catch(() => undefined);
+    } catch (error) {
+      if (resolutionRequests.current.get(group.id) !== request) return;
+      const message = error instanceof Error ? error.message : "The duplicate action could not be applied. Please try again.";
+      setStatusMessage(message);
+      setStatusError(true);
+      toast.dismiss(request.toastId);
+      toast.error(message);
+    } finally {
+      if (resolutionRequests.current.get(group.id) === request) {
+        resolutionRequests.current.delete(group.id);
+        setPendingGroups(current => {
+          const next = { ...current };
+          delete next[group.id];
+          return next;
+        });
+      }
+    }
   };
 
   return (
@@ -119,31 +180,34 @@ export default function Deduplication() {
                 <h2 className="mt-2 text-[1.9rem] leading-none">{groups.length} duplicate group{groups.length === 1 ? "" : "s"}</h2>
               </div>
               <Button
-                onClick={() => void groupsQuery.refetch()}
-                disabled={groupsQuery.isFetching}
+                onClick={() => void rescan()}
+                disabled={groupsQuery.isFetching || isRescanning}
                 className="h-11 rounded-full border-2 border-black bg-[#13243f] px-5 text-white shadow-none hover:bg-[#0f1c31]"
               >
-                <RefreshCw className={`mr-2 h-4 w-4 ${groupsQuery.isFetching ? "animate-spin" : ""}`} />
+                <RefreshCw aria-hidden="true" className={`mr-2 h-4 w-4 ${groupsQuery.isFetching || isRescanning ? "motion-safe:animate-spin" : ""}`} />
                 Rescan workspace
               </Button>
             </div>
+            {groupsQuery.isFetching || isRescanning ? (
+              <p role="status" aria-live="polite" className="mt-4 text-sm text-muted-foreground">Scanning the eligible modules for likely duplicates…</p>
+            ) : null}
           </Card>
 
           {statusMessage && (
             <Card className="dev-card rounded-[1.5rem] border-l-4 border-[#56c5ea] p-5 shadow-none">
               <div className="flex items-start gap-3">
                 <AlertCircle className="mt-0.5 h-5 w-5 text-[#56c5ea]" />
-                <p className="text-sm leading-6 text-foreground">{statusMessage}</p>
+                <p role={statusError ? "alert" : "status"} className="text-sm leading-6 text-foreground">{statusMessage}</p>
               </div>
             </Card>
           )}
 
           {groupsQuery.isLoading ? (
             <Card className="dev-card rounded-[1.5rem] p-6 shadow-none">
-              <p className="text-sm text-muted-foreground">Scanning the eligible modules for likely duplicates…</p>
+              {!groupsQuery.isFetching && !isRescanning ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><RefreshCw aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />Scanning the eligible modules for likely duplicates…</p> : null}
             </Card>
           ) : groupsQuery.error ? (
-            <Card className="dev-card rounded-[1.5rem] border-l-4 border-red-500 p-6 shadow-none">
+            <Card role="alert" className="dev-card rounded-[1.5rem] border-l-4 border-red-500 p-6 shadow-none">
               <p className="text-sm font-semibold text-red-700">Unable to complete the duplicate scan.</p>
               <p className="mt-2 text-sm text-red-600">{groupsQuery.error.message}</p>
             </Card>
@@ -158,11 +222,12 @@ export default function Deduplication() {
               const targetKeys = getTargetKeys(group);
               const hasUnarchivableTarget = action === "archive"
                 && targetKeys.some((key: string) => group.records.find((record: any) => record.dedupKey === key && !record.archivable));
-              const actionDisabled = resolveMutation.isPending || targetKeys.length === 0 || hasUnarchivableTarget || (action === "merge" && !group.sameModule);
+              const pendingAction = pendingGroups[group.id];
+              const actionDisabled = Boolean(pendingAction) || targetKeys.length === 0 || hasUnarchivableTarget || (action === "merge" && !group.sameModule);
               const ActionIcon = actionMeta[action].icon;
 
               return (
-                <Card key={group.id} className="dev-card rounded-[1.5rem] p-6 shadow-none">
+                <Card key={group.id} aria-busy={Boolean(pendingAction)} className="dev-card rounded-[1.5rem] p-6 shadow-none">
                   <div className="flex flex-wrap items-start justify-between gap-4 border-b border-black/10 pb-4">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -208,6 +273,7 @@ export default function Deduplication() {
                                 variant={isCanonical ? "default" : "outline"}
                                 className="rounded-full"
                                 onClick={() => setCanonical(group, record.dedupKey)}
+                                disabled={Boolean(pendingAction)}
                               >
                                 Keep as canonical
                               </Button>
@@ -215,7 +281,7 @@ export default function Deduplication() {
                                 <input
                                   type="checkbox"
                                   checked={isTarget}
-                                  disabled={isCanonical}
+                                  disabled={isCanonical || Boolean(pendingAction)}
                                   onChange={() => toggleTarget(group.id, record.dedupKey)}
                                 />
                                 Select as target
@@ -237,6 +303,7 @@ export default function Deduplication() {
                             key={option}
                             type="button"
                             onClick={() => setSelectedActions((current) => ({ ...current, [group.id]: option }))}
+                            disabled={Boolean(pendingAction)}
                             className={`rounded-full border-2 border-black px-4 py-2 text-sm font-semibold transition ${action === option ? "-translate-y-0.5 bg-white" : "bg-transparent hover:-translate-y-0.5"}`}
                             style={{ boxShadow: action === option ? `0 0 0 2px ${actionMeta[option].tone} inset` : undefined }}
                           >
@@ -260,10 +327,11 @@ export default function Deduplication() {
                         disabled={actionDisabled}
                         className="h-11 rounded-full border-2 border-black bg-[#116d6d] px-5 text-white shadow-none hover:bg-[#0f5959]"
                       >
-                        <ActionIcon className="mr-2 h-4 w-4" />
-                        {resolveMutation.isPending ? "Applying..." : `Apply ${actionMeta[action].label.toLowerCase()}`}
+                        {pendingAction ? <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4 motion-safe:animate-spin" /> : <ActionIcon aria-hidden="true" className="mr-2 h-4 w-4" />}
+                        {pendingAction ? `Applying ${pendingAction}…` : `Apply ${actionMeta[action].label.toLowerCase()}`}
                       </Button>
                     </div>
+                    {pendingAction ? <p role="status" aria-live="polite" className="mt-3 text-sm text-muted-foreground">Applying {pendingAction} to the selected duplicates… Please wait before submitting this group again.</p> : null}
                   </div>
                 </Card>
               );

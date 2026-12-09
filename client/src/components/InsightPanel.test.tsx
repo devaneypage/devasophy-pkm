@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, useMutation } from "@tanstack/react-query";
 import type { InsightExtractionResponse, InsightModule } from "@shared/insights";
 
+const notifications = vi.hoisted(() => ({
+  loading: vi.fn(), success: vi.fn(), error: vi.fn(), dismiss: vi.fn(),
+}));
+vi.mock("sonner", () => ({ toast: notifications }));
+
 type ExtractInput = { module: InsightModule; recordId: number };
 type Callbacks = {
   onSuccess?: (data: InsightExtractionResponse, input: ExtractInput, context: unknown) => void;
@@ -127,11 +132,44 @@ afterEach(() => {
 beforeEach(() => {
   mockExtract.mockClear();
   requests.length = 0;
+  Object.values(notifications).forEach(mock => mock.mockReset());
+  notifications.loading.mockReturnValue("insight-loading");
   deferred = false;
   actualMutation = false;
 });
 
 describe("InsightPanel", () => {
+  it("announces current loading and success once with reduced-motion feedback", async () => {
+    deferred = true;
+    render(<InsightPanel module="document" recordId={1} sourceTitle="Essay Draft" />);
+    startAnalysis();
+    startAnalysis();
+    expect(notifications.loading).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("insight-panel").getAttribute("aria-busy")).toBe("true");
+    expect(actionButton().querySelector("svg")?.getAttribute("class")).toContain("motion-safe:animate-spin");
+    expect(actionButton().querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    await complete(0, "CURRENT insights");
+    expect(notifications.dismiss).toHaveBeenCalledWith("insight-loading");
+    expect(notifications.success).toHaveBeenCalledTimes(1);
+    expect(notifications.error).not.toHaveBeenCalled();
+    expect(screen.getByTestId("insight-panel").getAttribute("aria-busy")).toBe("false");
+  });
+
+  it.each(["record", "module", "ABA", "unmount"])("dismisses loading and suppresses all notifications after %s invalidation", async change => {
+    deferred = true;
+    const view = render(<InsightPanel module="document" recordId={1} sourceTitle="Essay Draft" />);
+    startAnalysis();
+    if (change === "unmount") view.unmount();
+    else {
+      view.rerender(<InsightPanel module={change === "module" ? "idea" : "document"} recordId={2} sourceTitle="Other record" />);
+      if (change === "ABA") view.rerender(<InsightPanel module="document" recordId={1} sourceTitle="Essay Draft" />);
+    }
+    expect(notifications.dismiss).toHaveBeenCalledWith("insight-loading");
+    await fail(0);
+    expect(notifications.error).not.toHaveBeenCalled();
+    expect(notifications.success).not.toHaveBeenCalled();
+  });
+
   it("extracts and displays structured insights for the selected record", async () => {
     render(<InsightPanel module="document" recordId={1} sourceTitle="Essay Draft" />);
 
@@ -188,6 +226,8 @@ describe("InsightPanel", () => {
     await complete(0);
     expect(screen.queryByText("STALE insights")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
     expect(actionButton(change === "ABA" ? "Essay Draft" : "Changed selection").disabled).toBe(false);
   });
 
@@ -213,12 +253,15 @@ describe("InsightPanel", () => {
     else await fail(0);
     expect(screen.getByText("CURRENT insights")).toBeTruthy();
     expect(screen.queryByText("STALE insights")).toBeNull();
+    expect(notifications.success).toHaveBeenCalledTimes(1);
+    expect(notifications.error).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(actionButton("New draft").disabled).toBe(false);
   });
 
   it.each(["success", "error"])("does not end the latest ABA request's pending state on stale %s", async outcome => {
     deferred = true;
+    notifications.loading.mockReturnValueOnce("old-loading").mockReturnValueOnce("current-loading");
     const view = render(<InsightPanel module="document" recordId={1} sourceTitle="Essay Draft" />);
     startAnalysis();
     view.rerender(<InsightPanel module="document" recordId={2} sourceTitle="New draft" />);
@@ -227,6 +270,10 @@ describe("InsightPanel", () => {
     if (outcome === "success") await complete(0);
     else await fail(0);
     expect(screen.queryByText("STALE insights")).toBeNull();
+    expect(notifications.dismiss).toHaveBeenCalledWith("old-loading");
+    expect(notifications.dismiss).not.toHaveBeenCalledWith("current-loading");
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(actionButton().disabled).toBe(true);
     expect(screen.getByRole("status")).toBeTruthy();
@@ -241,6 +288,9 @@ describe("InsightPanel", () => {
     startAnalysis();
     await fail(0, "Current model failure");
     expect(screen.getByRole("alert").textContent).toContain("Current model failure");
+    expect(notifications.error).toHaveBeenCalledTimes(1);
+    expect(notifications.error).toHaveBeenCalledWith("Current model failure");
+    expect(notifications.dismiss).toHaveBeenCalledWith("insight-loading");
     expect(actionButton().disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.queryByRole("alert")).toBeNull();
@@ -262,6 +312,8 @@ describe("InsightPanel", () => {
     expect(screen.queryByText("WRONG record insights")).toBeNull();
     expect(screen.getByRole("alert").textContent).toContain("did not match the selected record");
     expect(actionButton().disabled).toBe(false);
+    expect(notifications.error).toHaveBeenCalledTimes(1);
+    expect(notifications.success).not.toHaveBeenCalled();
   });
 
   it("does not invalidate saved-record analysis when only the editor's title changes", async () => {
@@ -295,6 +347,8 @@ describe("InsightPanel", () => {
     else await fail(0);
     expect(screen.queryByText("STALE insights")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
     expect(actionButton().disabled).toBe(true);
     await complete(1, "CURRENT insights");
     expect(screen.getByText("CURRENT insights")).toBeTruthy();
@@ -320,17 +374,22 @@ describe("InsightPanel with actual TanStack mutation callbacks", () => {
     expect(screen.getByText("CURRENT insights")).toBeTruthy();
     expect(screen.queryByText("STALE insights")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(notifications.success).toHaveBeenCalledTimes(1);
+    expect(notifications.error).not.toHaveBeenCalled();
   });
 
-  it("invalidates an ABA selection with the actual hook lifecycle", async () => {
+  it.each(["success", "error"])("invalidates ABA %s with the actual hook lifecycle", async outcome => {
     const view = renderActualPanel();
     startAnalysis();
     await waitFor(() => expect(requests).toHaveLength(1));
     view.rerender(<InsightPanel module="document" recordId={2} sourceTitle="New draft" />);
     view.rerender(<InsightPanel module="document" recordId={1} sourceTitle="Essay Draft" />);
-    await complete(0);
+    if (outcome === "success") await complete(0);
+    else await fail(0);
     await waitFor(() => expect(actionButton().disabled).toBe(false));
     expect(screen.queryByText("STALE insights")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
   });
 });

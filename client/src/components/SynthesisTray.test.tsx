@@ -7,6 +7,11 @@ import { SynthesisProvider } from "@/contexts/SynthesisContext";
 import SynthesisAction from "./SynthesisAction";
 import SynthesisTray from "./SynthesisTray";
 
+const notifications = vi.hoisted(() => ({
+  loading: vi.fn(), success: vi.fn(), error: vi.fn(), dismiss: vi.fn(),
+}));
+vi.mock("sonner", () => ({ toast: notifications }));
+
 type AnalyzeInput = { sources: SynthesisRecordReference[] };
 type Callbacks = {
   onSuccess?: (data: MultiRecordSynthesisResponse, input: AnalyzeInput, context: unknown) => void;
@@ -151,11 +156,64 @@ afterEach(cleanup);
 beforeEach(() => {
   mockAnalyze.mockClear();
   requests.length = 0;
+  Object.values(notifications).forEach(mock => mock.mockReset());
+  notifications.loading.mockReturnValue("synthesis-loading");
   deferred = false;
   actualMutation = false;
 });
 
 describe("SynthesisTray", () => {
+  it("announces current loading and success once without duplicate submissions", async () => {
+    deferred = true;
+    render(<TrayHarness />);
+    selectPair();
+    startAnalysis();
+    startAnalysis();
+    expect(notifications.loading).toHaveBeenCalledTimes(1);
+    expect(mockAnalyze).toHaveBeenCalledTimes(1);
+    const tray = screen.getByLabelText("Multi-record synthesis tray");
+    expect(tray.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("status").textContent).toContain("Synthesizing selected records");
+    expect(tray.querySelector(".motion-safe\\:animate-spin")?.getAttribute("aria-hidden")).toBe("true");
+    // Busy feedback must remain accessible when the panel is collapsed.
+    fireEvent.click(screen.getByRole("button", { name: /synthesis tray/i }));
+    expect(screen.getByRole("status").textContent).toContain("Synthesizing selected records");
+    await complete(0, "CURRENT synthesis");
+    expect(notifications.dismiss).toHaveBeenCalledWith("synthesis-loading");
+    expect(notifications.success).toHaveBeenCalledTimes(1);
+    expect(notifications.error).not.toHaveBeenCalled();
+    expect(tray.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it.each(["replace", "ABA", "clear", "unmount"])("dismisses loading and suppresses obsolete errors after %s", async change => {
+    deferred = true;
+    const view = render(<TrayHarness />);
+    selectPair();
+    startAnalysis();
+    if (change === "replace" || change === "ABA") replaceKnowledge();
+    if (change === "ABA") {
+      fireEvent.click(within(screen.getByLabelText("Multi-record synthesis tray")).getByRole("button", { name: "Remove Attention fragment from synthesis" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Knowledge transfer to synthesis" }));
+    }
+    if (change === "clear") fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    if (change === "unmount") view.unmount();
+    expect(notifications.dismiss).toHaveBeenCalledWith("synthesis-loading");
+    await fail(0);
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
+  });
+
+  it("suppresses success after unmount", async () => {
+    deferred = true;
+    const view = render(<TrayHarness />);
+    selectPair();
+    startAnalysis();
+    view.unmount();
+    await complete(0);
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
+  });
+
   it("persists selected records in the tray and renders cited synthesis findings", async () => {
     render(<TrayHarness />);
     selectPair();
@@ -199,6 +257,8 @@ describe("SynthesisTray", () => {
     await complete(0);
     expect(screen.queryByText("STALE synthesis")).toBeNull();
     expect(screen.queryByText("S2 · Knowledge transfer")).toBeNull();
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
   });
 
   it.each(["replace", "ABA", "clear"])("ignores deferred errors after %s selection changes", async change => {
@@ -233,13 +293,16 @@ describe("SynthesisTray", () => {
     else await fail(0);
     expect(screen.getByText("CURRENT synthesis")).toBeTruthy();
     expect(screen.queryByText("STALE synthesis")).toBeNull();
+    expect(notifications.success).toHaveBeenCalledTimes(1);
+    expect(notifications.error).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getAllByText("S2 · Attention fragment").length).toBeGreaterThan(0);
     expect(screen.queryByText("S2 · Knowledge transfer")).toBeNull();
   });
 
-  it("ignores an older ABA request without ending the latest pending state", async () => {
+  it.each(["success", "error"])("ignores an older ABA %s without ending the latest pending state", async outcome => {
     deferred = true;
+    notifications.loading.mockReturnValueOnce("old-loading").mockReturnValueOnce("current-loading");
     render(<TrayHarness />);
     selectPair();
     startAnalysis();
@@ -247,7 +310,12 @@ describe("SynthesisTray", () => {
     fireEvent.click(within(screen.getByLabelText("Multi-record synthesis tray")).getByRole("button", { name: "Remove Attention fragment from synthesis" }));
     fireEvent.click(screen.getByRole("button", { name: "Add Knowledge transfer to synthesis" }));
     startAnalysis();
-    await complete(0);
+    if (outcome === "success") await complete(0);
+    else await fail(0);
+    expect(notifications.dismiss).toHaveBeenCalledWith("old-loading");
+    expect(notifications.dismiss).not.toHaveBeenCalledWith("current-loading");
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
     expect(screen.queryByText("STALE synthesis")).toBeNull();
     expect((screen.getByRole("button", { name: "Synthesize selected records" }) as HTMLButtonElement).disabled).toBe(true);
     await complete(1, "CURRENT synthesis");
@@ -263,6 +331,9 @@ describe("SynthesisTray", () => {
     startAnalysis();
     await fail(0, "Current model failure");
     expect(screen.getByRole("alert").textContent).toBe("Current model failure");
+    expect(notifications.error).toHaveBeenCalledWith("Current model failure");
+    expect(notifications.error).toHaveBeenCalledTimes(1);
+    expect(notifications.dismiss).toHaveBeenCalledWith("synthesis-loading");
     startAnalysis();
     await complete(1, "CURRENT synthesis");
     expect(screen.queryByRole("alert")).toBeNull();
@@ -302,10 +373,12 @@ describe("SynthesisTray with actual TanStack mutation callbacks", () => {
     expect(screen.getByText("CURRENT synthesis")).toBeTruthy();
     expect(screen.queryByText("STALE synthesis")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(notifications.success).toHaveBeenCalledTimes(1);
+    expect(notifications.error).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
-  it("ignores success from an invalidated ABA selection with the actual hook lifecycle", async () => {
+  it.each(["success", "error"])("ignores %s from invalidated ABA with the actual hook lifecycle", async outcome => {
     actualMutation = true;
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
     render(<QueryClientProvider client={queryClient}><TrayHarness /></QueryClientProvider>);
@@ -315,9 +388,12 @@ describe("SynthesisTray with actual TanStack mutation callbacks", () => {
     replaceKnowledge();
     fireEvent.click(within(screen.getByLabelText("Multi-record synthesis tray")).getByRole("button", { name: "Remove Attention fragment from synthesis" }));
     fireEvent.click(screen.getByRole("button", { name: "Add Knowledge transfer to synthesis" }));
-    await complete(0);
+    if (outcome === "success") await complete(0);
+    else await fail(0);
     await waitFor(() => expect((screen.getByRole("button", { name: "Synthesize selected records" }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.queryByText("STALE synthesis")).toBeNull();
+    expect(notifications.success).not.toHaveBeenCalled();
+    expect(notifications.error).not.toHaveBeenCalled();
     queryClient.clear();
   });
 });

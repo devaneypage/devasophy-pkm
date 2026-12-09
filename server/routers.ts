@@ -1,3 +1,5 @@
+import { backupRouter } from "./backupRoutes";
+import { actionReferencesRouter } from "./actionReferenceRoutes";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -109,6 +111,8 @@ const dedupRecordKeySchema = z.string()
   .refine(key => Number.isSafeInteger(Number(key.split(":")[1])), "Record ID must be a safe integer");
 
 export const appRouter = router({
+  backup: backupRouter,
+  actionReferences: actionReferencesRouter,
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
@@ -836,11 +840,11 @@ Composition request: ${input.prompt}`,
     create: protectedProcedure
       .input(
         z.object({
-          title: z.string(),
+          title: z.string().trim().min(1).max(255),
           description: z.string().optional(),
-          categoryId: z.number().optional(),
-          startDate: z.date().optional(),
-          endDate: z.date().optional(),
+          categoryId: z.number().int().positive().safe().nullable().optional(),
+          startDate: z.date().nullable().optional(),
+          endDate: z.date().nullable().optional(),
           tags: z.string().optional(),
           zettelkastenId: z.string().optional(),
         })
@@ -858,19 +862,20 @@ Composition request: ${input.prompt}`,
         return await listProjects(ctx.user.id, { status: input.status });
       }),
     get: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: z.number().int().positive().safe() }))
       .query(async ({ ctx, input }) => {
         return await getProject(ctx.user.id, input.id);
       }),
     update: protectedProcedure
       .input(
         z.object({
-          id: z.number(),
-          title: z.string().optional(),
+          id: z.number().int().positive().safe(),
+          title: z.string().trim().min(1).max(255).optional(),
           description: z.string().optional(),
+          categoryId: z.number().int().positive().safe().nullable().optional(),
           status: z.enum(["active", "completed", "archived", "on-hold"]).optional(),
-          startDate: z.date().optional(),
-          endDate: z.date().optional(),
+          startDate: z.date().nullable().optional(),
+          endDate: z.date().nullable().optional(),
           tags: z.string().optional(),
         })
       )
@@ -879,7 +884,7 @@ Composition request: ${input.prompt}`,
         return await updateProject(ctx.user.id, id, data);
       }),
     delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: z.number().int().positive().safe() }))
       .mutation(async ({ ctx, input }) => {
         return await deleteProject(ctx.user.id, input.id);
       }),
@@ -892,13 +897,13 @@ Composition request: ${input.prompt}`,
     create: protectedProcedure
       .input(
         z.object({
-          title: z.string(),
+          title: z.string().trim().min(1).max(255),
           description: z.string().optional(),
-          categoryId: z.number().optional(),
-          projectId: z.number().optional(),
+          categoryId: z.number().int().positive().safe().nullable().optional(),
+          projectId: z.number().int().positive().safe().nullable().optional(),
           status: z.enum(["todo", "in-progress", "completed", "blocked"]).optional(),
           priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
-          dueDate: z.date().optional(),
+          dueDate: z.date().nullable().optional(),
           tags: z.string().optional(),
           zettelkastenId: z.string().optional(),
         })
@@ -909,7 +914,7 @@ Composition request: ${input.prompt}`,
     list: protectedProcedure
       .input(
         z.object({
-          projectId: z.number().optional(),
+          projectId: z.number().int().positive().safe().optional(),
           status: z.enum(["todo", "in-progress", "completed", "blocked"]).optional(),
           priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
         })
@@ -918,20 +923,22 @@ Composition request: ${input.prompt}`,
         return await listTasks(ctx.user.id, input);
       }),
     get: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: z.number().int().positive().safe() }))
       .query(async ({ ctx, input }) => {
         return await getTask(ctx.user.id, input.id);
       }),
     update: protectedProcedure
       .input(
         z.object({
-          id: z.number(),
-          title: z.string().optional(),
+          id: z.number().int().positive().safe(),
+          title: z.string().trim().min(1).max(255).optional(),
           description: z.string().optional(),
+          categoryId: z.number().int().positive().safe().nullable().optional(),
           status: z.enum(["todo", "in-progress", "completed", "blocked"]).optional(),
           priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
-          dueDate: z.date().optional(),
-          completedDate: z.date().optional(),
+          projectId: z.number().int().positive().safe().nullable().optional(),
+          dueDate: z.date().nullable().optional(),
+          completedDate: z.date().nullable().optional(),
           tags: z.string().optional(),
         })
       )
@@ -940,7 +947,7 @@ Composition request: ${input.prompt}`,
         return await updateTask(ctx.user.id, id, data);
       }),
     delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: z.number().int().positive().safe() }))
       .mutation(async ({ ctx, input }) => {
         return await deleteTask(ctx.user.id, input.id);
       }),

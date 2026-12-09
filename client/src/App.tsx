@@ -25,6 +25,11 @@ const LexiconDetail = lazy(() => import("./pages/LexiconDetail"));
 const Export = lazy(() => import("./pages/Export"));
 const Glossary = lazy(() => import("./pages/Glossary"));
 const Deduplication = lazy(() => import("./pages/Deduplication"));
+const Backup = lazy(() => import("./pages/Backup"));
+const Projects = lazy(() => import("./pages/Projects"));
+const ProjectDetail = lazy(() => import("./pages/ProjectDetail"));
+const Tasks = lazy(() => import("./pages/Tasks"));
+const TaskDetail = lazy(() => import("./pages/TaskDetail"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 
 function LazyRoute({ children }: { children: ReactNode }) {
@@ -126,6 +131,41 @@ function Router() {
         {() => (
           <DashboardLayout currentModule="glossary">
             <LazyRoute><Glossary /></LazyRoute>
+          </DashboardLayout>
+        )}
+      </Route>
+      <Route path={"/backup"}>
+        {() => (
+          <DashboardLayout>
+            <LazyRoute><Backup /></LazyRoute>
+          </DashboardLayout>
+        )}
+      </Route>
+      <Route path={"/projects"}>
+        {() => (
+          <DashboardLayout>
+            <LazyRoute><Projects /></LazyRoute>
+          </DashboardLayout>
+        )}
+      </Route>
+      <Route path={"/projects/:id"}>
+        {() => (
+          <DashboardLayout>
+            <LazyRoute><ProjectDetail /></LazyRoute>
+          </DashboardLayout>
+        )}
+      </Route>
+      <Route path={"/tasks"}>
+        {() => (
+          <DashboardLayout>
+            <LazyRoute><Tasks /></LazyRoute>
+          </DashboardLayout>
+        )}
+      </Route>
+      <Route path={"/tasks/:id"}>
+        {() => (
+          <DashboardLayout>
+            <LazyRoute><TaskDetail /></LazyRoute>
           </DashboardLayout>
         )}
       </Route>

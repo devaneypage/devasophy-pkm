@@ -13,6 +13,7 @@ import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { toast } from "sonner";
 
 type ExtractInput = { module: InsightModule; recordId: number };
 type ExtractionRequest = { generation: number; selectionSignature: string };
@@ -56,6 +57,13 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
   const currentSelection = useRef(selectionSignature);
   const requestGeneration = useRef(0);
   const requests = useRef(new WeakMap<ExtractInput, ExtractionRequest>());
+  const loadingToast = useRef<string | number | null>(null);
+
+  const dismissLoading = () => {
+    if (loadingToast.current === null) return;
+    toast.dismiss(loadingToast.current);
+    loadingToast.current = null;
+  };
 
   const isCurrentRequest = (input: ExtractInput) => {
     const request = requests.current.get(input);
@@ -66,20 +74,27 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
     onSuccess: (data, input) => {
       if (!isCurrentRequest(input)) return;
       requests.current.delete(input);
+      dismissLoading();
       setIsAnalyzing(false);
       if (data.module !== input.module || data.recordId !== input.recordId) {
+        const message = "The insight response did not match the selected record. Please try again.";
         setResult(null);
-        setErrorMessage("The insight response did not match the selected record. Please try again.");
+        setErrorMessage(message);
+        toast.error(message);
         return;
       }
       setResult(data);
       setErrorMessage(null);
+      toast.success("Insights extracted.");
     },
     onError: (error, input) => {
       if (!isCurrentRequest(input)) return;
       requests.current.delete(input);
+      dismissLoading();
       setIsAnalyzing(false);
-      setErrorMessage(error.message || "The insight pass could not be completed.");
+      const message = error.message || "The insight pass could not be completed.";
+      setErrorMessage(message);
+      toast.error(message);
     },
   });
 
@@ -90,7 +105,10 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
     setResult(null);
     setErrorMessage(null);
     setIsAnalyzing(false);
-    return () => { requestGeneration.current += 1; };
+    return () => {
+      requestGeneration.current += 1;
+      dismissLoading();
+    };
   }, [selectionSignature]);
 
   const extract = () => {
@@ -101,12 +119,14 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
     requests.current.set(input, { generation: ++requestGeneration.current, selectionSignature });
     setErrorMessage(null);
     setIsAnalyzing(true);
+    loadingToast.current = toast.loading("Extracting insights…");
     extractMutation.mutate(input);
   };
 
   return (
     <Card
       data-testid="insight-panel"
+      aria-busy={isAnalyzing}
       className={cn(
         "insight-panel overflow-hidden rounded-[1.5rem] border-2 border-black bg-white p-0 shadow-none",
         className
@@ -133,7 +153,7 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
           >
             {isAnalyzing ? (
               <>
-                <RefreshCw className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" />
+                <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4 motion-safe:animate-spin" />
                 Analyzing…
               </>
             ) : result ? (
@@ -168,13 +188,13 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
         {isAnalyzing ? (
           <div role="status" aria-live="polite" className="insight-state rounded-[1.1rem] border border-black/10 bg-[#faf6fd] p-4">
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
-              <Sparkles className="h-4 w-4 text-[#6c26b0]" />
+              <Sparkles aria-hidden="true" className="h-4 w-4 text-[#6c26b0]" />
               Reading for structure and significance
             </div>
             <div className="space-y-2" aria-hidden="true">
-              <div className="h-2 w-full animate-pulse rounded-full bg-[#e8dcf3] motion-reduce:animate-none" />
-              <div className="h-2 w-4/5 animate-pulse rounded-full bg-[#e8dcf3] motion-reduce:animate-none" />
-              <div className="h-2 w-3/5 animate-pulse rounded-full bg-[#e8dcf3] motion-reduce:animate-none" />
+              <div className="h-2 w-full rounded-full bg-[#e8dcf3] motion-safe:animate-pulse" />
+              <div className="h-2 w-4/5 rounded-full bg-[#e8dcf3] motion-safe:animate-pulse" />
+              <div className="h-2 w-3/5 rounded-full bg-[#e8dcf3] motion-safe:animate-pulse" />
             </div>
           </div>
         ) : null}
