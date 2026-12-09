@@ -24,6 +24,7 @@ import {
   deleteDocument,
   createSemanticLink,
   getSemanticLinks,
+  getSemanticLinksForRecord,
   deleteSemanticLink,
   getEnrichedDocumentLinks,
   getTaxonomyAreas,
@@ -101,6 +102,11 @@ import {
   workspaceFeatureFlagDefinitions,
 } from "../shared/featureFlags";
 import { dashboardPanelIds } from "../shared/dashboardLayout";
+import { semanticLinkInputSchema, semanticLinkRecordInputSchema } from "./semanticLinks";
+
+const dedupRecordKeySchema = z.string()
+  .regex(/^(commonplace|lexicon|book|document|idea):[1-9]\d*$/)
+  .refine(key => Number.isSafeInteger(Number(key.split(":")[1])), "Record ID must be a safe integer");
 
 export const appRouter = router({
   system: systemRouter,
@@ -587,15 +593,7 @@ export const appRouter = router({
   // ============================================================================
   links: router({
     create: protectedProcedure
-      .input(
-        z.object({
-          sourceType: z.enum(["notebook", "lexicon", "document"]),
-          sourceId: z.number(),
-          targetType: z.enum(["notebook", "lexicon", "document"]),
-          targetId: z.number(),
-          linkType: z.string().optional(),
-        })
-      )
+      .input(semanticLinkInputSchema)
       .mutation(async ({ ctx, input }) => {
         return await createSemanticLink(ctx.user.id, input);
       }),
@@ -604,15 +602,21 @@ export const appRouter = router({
       .input(
         z.object({
           sourceType: z.enum(["notebook", "lexicon", "document"]),
-          sourceId: z.number(),
+          sourceId: z.number().int().positive(),
         })
       )
       .query(async ({ ctx, input }) => {
         return await getSemanticLinks(ctx.user.id, input.sourceType, input.sourceId);
       }),
 
+    forRecord: protectedProcedure
+      .input(semanticLinkRecordInputSchema)
+      .query(async ({ ctx, input }) => {
+        return getSemanticLinksForRecord(ctx.user.id, input.recordType, input.recordId);
+      }),
+
     delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
         return await deleteSemanticLink(ctx.user.id, input.id);
       }),
@@ -754,8 +758,8 @@ Composition request: ${input.prompt}`,
     resolve: protectedProcedure
       .input(
         z.object({
-          canonicalKey: z.string().min(1),
-          targetKeys: z.array(z.string().min(1)).min(1),
+          canonicalKey: dedupRecordKeySchema,
+          targetKeys: z.array(dedupRecordKeySchema).min(1),
           action: z.enum(["merge", "archive", "delete"]),
         })
       )

@@ -10,6 +10,7 @@ const mockUpdateDocument = vi.fn();
 const mockDeleteDocument = vi.fn();
 const mockCreateLink = vi.fn(async () => undefined);
 const mockResearchAssist = vi.fn();
+let mockSearch = "";
 
 const mockDocuments = [
   {
@@ -73,6 +74,7 @@ vi.mock("uuid", () => ({
 
 vi.mock("wouter", () => ({
   useLocation: () => ["/documents", mockSetLocation],
+  useSearch: () => mockSearch,
 }));
 
 vi.mock("@/components/CategorySelect", () => ({
@@ -95,10 +97,15 @@ vi.mock("@/components/InsightPanel", () => ({
   default: ({ sourceTitle }: { sourceTitle: string }) => <div data-testid="insight-panel">Insights for {sourceTitle}</div>,
 }));
 
+vi.mock("@/components/RecordLinks", () => ({
+  default: ({ recordType, recordId }: { recordType: string; recordId: number }) => <div data-testid="record-links">Relationships for {recordType}:{recordId}</div>,
+}));
+
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({
       links: {
+        forRecord: { invalidate: mockInvalidate },
         list: {
           invalidate: mockInvalidate,
         },
@@ -191,6 +198,7 @@ import Documents from "./Documents";
 
 describe("Documents Writing Studio", () => {
   beforeEach(() => {
+    mockSearch = "";
     mockSetLocation.mockReset();
     mockInvalidate.mockClear();
     mockRefetch.mockClear();
@@ -251,5 +259,18 @@ describe("Documents Writing Studio", () => {
     });
 
     expect(document.body.textContent).toContain("wisdom");
+  });
+
+  it("opens a document deep link and shows the shared relationship panel", async () => {
+    mockSearch = "documentId=1";
+    render(<Documents />);
+    expect(await screen.findByTestId("record-links")).toHaveProperty("textContent", "Relationships for document:1");
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeTruthy();
+  });
+
+  it.each(["0", "-1", "1.5", "nope", "9007199254740992"])("ignores invalid document deep-link id %s", id => {
+    mockSearch = `documentId=${id}`;
+    render(<Documents />);
+    expect(screen.queryByTestId("record-links")).toBeNull();
   });
 });

@@ -632,3 +632,25 @@ Identify which request or route returns the unexpected HTML payload
 - [x] Display a 46-character descriptive H2 in signed-out and authenticated home views.
 - [x] Add metadata lifecycle, no-duplicate-tag, route cleanup, and exact-limit regression tests.
 - [x] Verify all 331 tests, TypeScript, production build, bundle guard, clean diff, and signed-out runtime metadata; inspect desktop/mobile layouts.
+
+## Review fixes and value audit — 2026-12-09
+- [x] Make deduplication actions atomic, canonical-safe, cumulative, and reference-preserving.
+- [x] Validate semantic-link endpoint ownership and inputs; add reusable incoming/outgoing link UI.
+- [x] Ignore obsolete synthesis responses and errors after selection changes.
+- [x] Reject whitespace-only model output and preserve all selected source markers within the prompt budget.
+- [x] Reconcile the six-area feature audit with existing code and unfinished plans.
+- [x] Verify regressions, TypeScript, build, bundle guard, previews, and save a checkpoint.
+- [x] Fix Project status-filter ownership, single-record InsightPanel races, typed Idea merge references, and exact document backlink navigation with regression tests.
+
+## Requested six-item roadmap — source-audited status, 2026-12-09
+
+Current preview verification: 486 tests across 43 files; TypeScript, production build, bundle guard and clean diff passed. Desktop/mobile fixtures covered Notebook, Lexicon and Writing Studio backlinks with keyboard source navigation and zero page errors. Production publishing is separate.
+
+- [x] Formalize semantic-link direction and backlink behavior for Notebook, Lexicon and documents.
+- [x] Add reusable incoming/outgoing link UI to those record views.
+- [ ] Connect Projects and Tasks to knowledge records through reachable workspaces and owned reference editors; schema fields alone are not completion.
+- [ ] Persist AI syntheses with source provenance and explicit save/reopen/export.
+- [ ] Add knowledge-region and Johnny Decimal category drill-downs.
+- [ ] Create a dedicated Editorial Hub documentation surface.
+
+Older checked Action-phase entries describe historical source work, not current route reachability. The four unfinished items above remain proposed scope; this repair checkpoint does not claim they are deployed.

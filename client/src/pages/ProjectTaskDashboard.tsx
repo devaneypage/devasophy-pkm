@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -12,45 +12,30 @@ export default function ProjectTaskDashboard() {
   const { data: projects } = trpc.projects.list.useQuery({});
   const { data: tasks } = trpc.tasks.list.useQuery({});
 
-  // Calculate project statistics
-  // Apply filtering and sorting
-  let filteredProjects = projects || [];
-  if (statusFilter !== "all") {
-    filteredProjects = filteredProjects.filter((p: any) => p.status === statusFilter);
-  }
-  
-  // Apply sorting
-  if (sortBy === "progress") {
-    filteredProjects = [...filteredProjects].sort((a, b) => {
-      const aProgress = a.taskCount > 0 ? (a.completed / a.taskCount) * 100 : 0;
-      const bProgress = b.taskCount > 0 ? (b.completed / b.taskCount) * 100 : 0;
-      return bProgress - aProgress;
-    });
-  } else if (sortBy === "tasks") {
-    filteredProjects = [...filteredProjects].sort((a, b) => b.taskCount - a.taskCount);
-  } else if (sortBy === "date") {
-    filteredProjects = [...filteredProjects].sort((a, b) => 
-      new Date(b.updatedAt as any).getTime() - new Date(a.updatedAt as any).getTime()
-    );
-  }
-
-  const projectStats = filteredProjects.map((project: any) => {
-    const projectTasks = tasks?.filter((t) => t.projectId === project.id) || [];
-    const completed = projectTasks.filter((t) => t.status === "completed").length;
-    const inProgress = projectTasks.filter((t) => t.status === "in-progress").length;
-    const blocked = projectTasks.filter((t) => t.status === "blocked").length;
-    const todo = projectTasks.filter((t) => t.status === "todo").length;
-
+  // Aggregate before sorting: Project rows do not contain task counts.
+  let projectStats = (projects || []).map(project => {
+    const projectTasks = tasks?.filter(task => task.projectId === project.id) || [];
+    const completed = projectTasks.filter(task => task.status === "completed").length;
     return {
       ...project,
       taskCount: projectTasks.length,
       completed,
-      inProgress,
-      blocked,
-      todo,
+      inProgress: projectTasks.filter(task => task.status === "in-progress").length,
+      blocked: projectTasks.filter(task => task.status === "blocked").length,
+      todo: projectTasks.filter(task => task.status === "todo").length,
       progress: projectTasks.length > 0 ? Math.round((completed / projectTasks.length) * 100) : 0,
     };
-  }) || [];
+  });
+  if (statusFilter !== "all") {
+    projectStats = projectStats.filter(project => project.status === statusFilter);
+  }
+  if (sortBy === "progress") {
+    projectStats.sort((a, b) => b.progress - a.progress);
+  } else if (sortBy === "tasks") {
+    projectStats.sort((a, b) => b.taskCount - a.taskCount);
+  } else if (sortBy === "date") {
+    projectStats.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  }
 
   // Get tasks for selected project
   const selectedProjectTasks = tasks?.filter((t: any) => t.projectId === selectedProject) || [];

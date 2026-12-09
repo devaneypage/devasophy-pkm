@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Layers3, RefreshCw, Sparkles, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { MIN_SYNTHESIS_RECORDS, MAX_SYNTHESIS_RECORDS, useSynthesisTray } from "@/contexts/SynthesisContext";
-import type { MultiRecordSynthesisResponse, SynthesisFinding } from "@shared/insights";
+import type { MultiRecordSynthesisResponse, SynthesisFinding, SynthesisRecordReference } from "@shared/insights";
+
+type AnalyzeInput = { sources: SynthesisRecordReference[] };
+type AnalysisRequest = { generation: number; selectionSignature: string };
 
 type FindingListProps = {
   title: string;
@@ -50,20 +53,42 @@ export default function SynthesisTray() {
   const [expanded, setExpanded] = useState(false);
   const [result, setResult] = useState<MultiRecordSynthesisResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const selectionSignature = selections.map((selection) => `${selection.module}:${selection.recordId}`).join("|");
+  const currentSelection = useRef(selectionSignature);
+  const requestGeneration = useRef(0);
+  const requests = useRef(new WeakMap<AnalyzeInput, AnalysisRequest>());
+
+  const isCurrentRequest = (input: AnalyzeInput) => {
+    const request = requests.current.get(input);
+    return request?.generation === requestGeneration.current && request.selectionSignature === currentSelection.current;
+  };
 
   const analyzeMutation = trpc.synthesis.analyze.useMutation({
-    onSuccess: (data) => {
+    onSuccess: (data, input) => {
+      if (!isCurrentRequest(input)) return;
+      requests.current.delete(input);
       setResult(data);
       setErrorMessage(null);
+      setIsAnalyzing(false);
       setExpanded(true);
     },
-    onError: (error) => setErrorMessage(error.message || "The selected records could not be synthesized."),
+    onError: (error, input) => {
+      if (!isCurrentRequest(input)) return;
+      requests.current.delete(input);
+      setIsAnalyzing(false);
+      setErrorMessage(error.message || "The selected records could not be synthesized.");
+    },
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Invalidate on every committed transition, even when an ABA selection returns to the same IDs.
+    currentSelection.current = selectionSignature;
+    requestGeneration.current += 1;
     setResult(null);
     setErrorMessage(null);
+    setIsAnalyzing(false);
+    return () => { requestGeneration.current += 1; };
   }, [selectionSignature]);
 
   const sourceNames = useMemo(
@@ -74,7 +99,16 @@ export default function SynthesisTray() {
 
   if (!selections.length) return null;
 
-  const analyze = () => analyzeMutation.mutate({ sources: selections.map(({ module, recordId }) => ({ module, recordId })) });
+  const analyze = () => {
+    if (!ready || isAnalyzing) return;
+    const input = { sources: selections.map(({ module, recordId }) => ({ module, recordId })) };
+    // TanStack supplies the original variables to hook callbacks for every overlapping request.
+    // Capturing identity before mutate also supports synchronous mock completions.
+    requests.current.set(input, { generation: ++requestGeneration.current, selectionSignature });
+    setErrorMessage(null);
+    setIsAnalyzing(true);
+    analyzeMutation.mutate(input);
+  };
 
   return (
     <aside className="synthesis-tray fixed bottom-4 right-4 z-50 w-[min(30rem,calc(100vw-2rem))]" aria-label="Multi-record synthesis tray">
@@ -106,8 +140,8 @@ export default function SynthesisTray() {
               <div className="synthesis-state rounded-xl border border-dashed border-black/20 bg-[#f6f3ec] p-3 text-sm leading-6 text-muted-foreground">Add {MIN_SYNTHESIS_RECORDS - selections.length} more record{MIN_SYNTHESIS_RECORDS - selections.length === 1 ? "" : "s"} to compare relationships across sources.</div>
             ) : null}
 
-            <Button type="button" onClick={analyze} disabled={!ready || analyzeMutation.isPending} className="synthesis-action w-full rounded-full border-2 border-black bg-[#f26a3d] text-white shadow-none hover:bg-[#db5730]">
-              {analyzeMutation.isPending ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+            <Button type="button" onClick={analyze} disabled={!ready || isAnalyzing} className="synthesis-action w-full rounded-full border-2 border-black bg-[#f26a3d] text-white shadow-none hover:bg-[#db5730]">
+              {isAnalyzing ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
               {result ? "Refresh synthesis" : "Synthesize selected records"}
               <ArrowRight className="ml-2 h-4 w-4" />
             </Button>
@@ -120,6 +154,9 @@ export default function SynthesisTray() {
                   <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#0f766e]">Synthesis thesis</p>
                   <p className="mt-2 font-serif text-xl leading-7 text-foreground">{result.synthesis.thesis}</p>
                 </div>
+                {result.sources.some((source) => source.excerptTruncated) ? (
+                  <p className="synthesis-state rounded-xl bg-white p-3 text-xs leading-5 text-muted-foreground">Some source excerpts were shortened to fit the synthesis budget. Findings reflect the supplied excerpts.</p>
+                ) : null}
                 <FindingList title="Shared themes" findings={result.synthesis.sharedThemes} sourceNames={sourceNames} tone="teal" />
                 <FindingList title="Tensions" findings={result.synthesis.tensions} sourceNames={sourceNames} tone="orange" />
                 <FindingList title="Emergent connections" findings={result.synthesis.emergentConnections} sourceNames={sourceNames} tone="violet" />

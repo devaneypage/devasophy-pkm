@@ -5,9 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { ArrowLeft, Edit2, Trash2, Link2 } from "lucide-react";
+import { ArrowLeft, Edit2, Trash2 } from "lucide-react";
 import ZettelkastenIdDisplay from "@/components/ZettelkastenIdDisplay";
-import { formatSemanticLinkDisplay } from "@shared/linkSemantics";
+import RecordLinks from "@/components/RecordLinks";
 
 export default function LexiconDetail() {
   const [, params] = useRoute("/lexicon/:id");
@@ -35,11 +35,6 @@ export default function LexiconDetail() {
   });
 
   const deleteMutation = trpc.lexicon.delete.useMutation();
-
-  const { data: linkedEntries } = trpc.links.list.useQuery(
-    { sourceType: "lexicon", sourceId: termId! },
-    { enabled: termId !== null }
-  );
 
   if (isLoading) {
     return <div className="p-6">Loading...</div>;
@@ -241,25 +236,7 @@ export default function LexiconDetail() {
             )}
 
             {/* Linked References */}
-            {linkedEntries && linkedEntries.length > 0 && (
-              <Card className="bg-card border-border p-6">
-                <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
-                  <Link2 size={20} />
-                  Linked References
-                </h2>
-                <div className="space-y-2">
-                  {linkedEntries.map((link: any) => (
-                    <div
-                      key={link.id}
-                      className="p-3 bg-background rounded border border-border hover:border-primary transition-colors"
-                    >
-                      <p className="text-sm text-muted-foreground">Relationship</p>
-                      <p className="font-medium">{formatSemanticLinkDisplay(link.linkType, link.targetType)}</p>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            )}
+            <RecordLinks recordType="lexicon" recordId={term.id} />
           </div>
         )}
       </div>

@@ -33,6 +33,7 @@ export type SynthesisRecordReference = {
 export type SynthesisSource = SynthesisRecordReference & {
   marker: string;
   title: string;
+  excerptTruncated?: boolean;
 };
 
 export type SynthesisFinding = {

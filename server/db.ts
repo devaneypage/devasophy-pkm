@@ -1,4 +1,4 @@
-import { eq, and, like, desc, asc, between, count, inArray } from "drizzle-orm";
+import { eq, and, or, like, desc, asc, between, count, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   InsertUser,
@@ -61,6 +61,7 @@ import {
   type DedupGroup,
   type DedupModule,
 } from "./duplicateDetection";
+import { createOwnedSemanticLink, getRecordSemanticLinks, type CreateSemanticLinkInput } from "./semanticLinks";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -410,14 +411,16 @@ export async function deleteDocument(userId: number, docId: number) {
 // SEMANTIC LINKS
 // ============================================================================
 
-export async function createSemanticLink(userId: number, link: any) {
+export async function createSemanticLink(userId: number, link: CreateSemanticLinkInput) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  
-  return await db.insert(semanticLinks).values({
-    userId,
-    ...link,
-  });
+  return createOwnedSemanticLink(db, userId, link);
+}
+
+export async function getSemanticLinksForRecord(userId: number, recordType: CreateSemanticLinkInput["sourceType"], recordId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  return getRecordSemanticLinks(db, userId, recordType, recordId);
 }
 
 export async function getSemanticLinks(userId: number, sourceType: "notebook" | "lexicon" | "document", sourceId: number) {
@@ -512,7 +515,7 @@ export async function getEnrichedDocumentLinks(userId: number, documentId: numbe
         title: entry.title,
         preview: entry.content?.slice(0, 220) || "No document excerpt available.",
         excerpt: entry.content || entry.title,
-        href: `/documents`,
+        href: `/documents?documentId=${entry.id}`,
         metadata: [entry.project, entry.folder, entry.status].filter(Boolean).join(" • "),
       },
     ])
@@ -925,16 +928,9 @@ export async function listProjects(userId: number, filters?: { status?: string }
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
-  let query: any = db
-    .select()
-    .from(projects)
-    .where(eq(projects.userId, userId));
-
-  if (filters?.status) {
-    query = query.where(eq(projects.status, filters.status as any));
-  }
-
-  return query.orderBy(desc(projects.createdAt));
+  const conditions = [eq(projects.userId, userId)];
+  if (filters?.status) conditions.push(eq(projects.status, filters.status as any));
+  return db.select().from(projects).where(and(...conditions)).orderBy(desc(projects.createdAt));
 }
 
 export async function updateProject(
@@ -2520,19 +2516,20 @@ function uniqueCsv(values: Array<string | null | undefined>) {
 }
 
 function parseMaybeJsonArray(value: unknown) {
-  if (!value) return [] as string[];
-  if (Array.isArray(value)) return value.map((item) => String(item));
-  if (typeof value !== "string") return [String(value)];
+  if (!value) return [] as unknown[];
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") return [value];
   try {
     const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.map((item) => JSON.stringify(item)) : [value];
+    return Array.isArray(parsed) ? parsed : [parsed];
   } catch {
     return value.split(",").map((item) => item.trim()).filter(Boolean);
   }
 }
 
-function mergeStringArrays(left: unknown, right: unknown) {
-  return JSON.stringify(Array.from(new Set([...parseMaybeJsonArray(left), ...parseMaybeJsonArray(right)])));
+function mergeReferenceArrays(left: unknown, right: unknown) {
+  const entries = [...parseMaybeJsonArray(left), ...parseMaybeJsonArray(right)];
+  return JSON.stringify(Array.from(new Map(entries.map(entry => [JSON.stringify(entry), entry])).values()));
 }
 
 function appendDistinctText(primary?: string | null, secondary?: string | null) {
@@ -2544,12 +2541,11 @@ function appendDistinctText(primary?: string | null, secondary?: string | null) 
 }
 
 function parseDedupKey(key: string): { module: DedupModule; id: number } {
-  const [module, rawId] = key.split(":");
-  const id = Number(rawId);
-  if (!module || Number.isNaN(id)) {
+  const match = /^(commonplace|lexicon|book|document|idea):([1-9]\d*)$/.exec(key);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) {
     throw new Error(`Invalid deduplication key: ${key}`);
   }
-  return { module: module as DedupModule, id };
+  return { module: match[1] as DedupModule, id: Number(match[2]) };
 }
 
 function mergeCommonplaceEntriesForDedup(existing: Record<string, any>, incoming: Record<string, any>) {
@@ -2560,7 +2556,16 @@ function mergeCommonplaceEntriesForDedup(existing: Record<string, any>, incoming
     title: existing.title,
     summary: appendDistinctText(existing.summary, incoming.summary),
     content: existing.content ?? incoming.content ?? null,
-    metadata: { ...incomingMetadata, ...existingMetadata },
+    metadata: {
+      ...incomingMetadata,
+      ...existingMetadata,
+      // Different card types cannot safely concatenate arbitrary JSON payloads.
+      // Retain each original duplicate for review/export instead of discarding it.
+      deduplicationSources: [
+        ...(Array.isArray(existingMetadata.deduplicationSources) ? existingMetadata.deduplicationSources : []),
+        { ...incoming },
+      ],
+    },
     tags: uniqueCsv([existing.tags, incoming.tags]),
     isArchived: false,
   };
@@ -2603,7 +2608,7 @@ function mergeIdeaEntriesForDedup(existing: Record<string, any>, incoming: Recor
     title: existing.title,
     summary: appendDistinctText(existing.summary, incoming.summary),
     tags: uniqueCsv([existing.tags, incoming.tags]),
-    linkedEntries: mergeStringArrays(existing.linkedEntries, incoming.linkedEntries),
+    linkedEntries: mergeReferenceArrays(existing.linkedEntries, incoming.linkedEntries),
     linkedGoalId: existing.linkedGoalId ?? incoming.linkedGoalId ?? null,
     sourceModule: existing.sourceModule ?? incoming.sourceModule,
     status: existing.status === "archived" && incoming.status !== "archived" ? incoming.status : existing.status,
@@ -2636,153 +2641,187 @@ export async function scanDeduplicationGroups(userId: number): Promise<DedupGrou
   return groupDedupComparableRecords(records);
 }
 
-async function deleteDedupRecord(userId: number, record: DedupComparableRecord) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
+type DedupTransaction = Parameters<Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]>[0];
 
-  switch (record.module) {
-    case "commonplace":
-      return deleteCommonplaceEntry(userId, record.id);
-    case "lexicon":
-      return deleteLexiconEntry(userId, record.id);
-    case "book":
-      return db.delete(books).where(and(eq(books.userId, userId), eq(books.id, record.id)));
-    case "document":
-      return deleteDocument(userId, record.id);
-    case "idea":
-      return deleteIdea(userId, record.id);
-    default:
-      throw new Error(`Unsupported deduplication module: ${record.module satisfies never}`);
+const dedupTables = { commonplace: commonplaceEntries, lexicon: lexiconEntries, book: books, document: documents, idea: ideas };
+
+async function loadLockedDedupRecord(tx: DedupTransaction, userId: number, key: string): Promise<DedupComparableRecord | undefined> {
+  const { module, id } = parseDedupKey(key);
+  const table = dedupTables[module];
+  const [row] = await tx.select().from(table).where(and(eq(table.userId, userId), eq(table.id, id))).limit(1).for("update");
+  if (!row) return undefined;
+  switch (module) {
+    case "commonplace": return normalizeCommonplaceRecord(row);
+    case "lexicon": return normalizeLexiconRecord(row);
+    case "book": return normalizeBookRecord(row);
+    case "document": return normalizeDocumentRecord(row);
+    case "idea": return normalizeIdeaRecord(row);
   }
 }
 
-async function archiveDedupRecord(userId: number, record: DedupComparableRecord) {
-  switch (record.module) {
-    case "commonplace":
-      return updateCommonplaceEntry(userId, record.id, { isArchived: true });
-    case "document":
-      return updateDocument(userId, record.id, { status: "archived" });
-    case "idea":
-      return updateIdea(userId, record.id, { status: "archived" });
-    default:
-      throw new Error(`Archive is not supported for ${record.module} records`);
-  }
-}
-
-async function mergeIntoCanonicalRecord(userId: number, canonical: DedupComparableRecord, duplicate: DedupComparableRecord) {
-  if (canonical.module !== duplicate.module) {
-    throw new Error("Merge is only supported within the same module");
-  }
-
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-
-  switch (canonical.module) {
-    case "commonplace": {
-      const merged = mergeCommonplaceEntriesForDedup(canonical.raw, duplicate.raw);
-      await updateCommonplaceEntry(userId, canonical.id, merged);
-      await deleteCommonplaceEntry(userId, duplicate.id);
-      return;
-    }
+function mergeDedupFields(module: DedupModule, existing: Record<string, any>, incoming: Record<string, any>): Record<string, any> {
+  switch (module) {
+    case "commonplace": return mergeCommonplaceEntriesForDedup(existing, incoming);
     case "lexicon": {
-      const merged = mergeLexiconEntries(canonical.raw, duplicate.raw, "merge_fields");
-      await updateLexiconEntry(userId, canonical.id, merged.mergedEntry);
-      await deleteLexiconEntry(userId, duplicate.id);
-      return;
+      const merged = mergeLexiconEntries(existing, incoming, "merge_fields").mergedEntry;
+      // Identity and unique identifiers belong to the canonical record.
+      const { id: _id, userId: _userId, zettelkastenId: _zettelkastenId, createdAt: _createdAt, ...fields } = merged;
+      return fields;
     }
-    case "book": {
-      const merged = mergeBookEntriesForDedup(canonical.raw, duplicate.raw);
-      await db
-        .update(books)
-        .set({ ...merged, updatedAt: new Date() })
-        .where(and(eq(books.userId, userId), eq(books.id, canonical.id)));
-      await db.delete(books).where(and(eq(books.userId, userId), eq(books.id, duplicate.id)));
-      return;
-    }
-    case "document": {
-      const merged = mergeDocumentEntriesForDedup(canonical.raw, duplicate.raw);
-      await updateDocument(userId, canonical.id, merged);
-      await deleteDocument(userId, duplicate.id);
-      return;
-    }
-    case "idea": {
-      const merged = mergeIdeaEntriesForDedup(canonical.raw, duplicate.raw);
-      await updateIdea(userId, canonical.id, merged);
-      await deleteIdea(userId, duplicate.id);
-      return;
-    }
-    default:
-      throw new Error(`Unsupported merge module: ${canonical.module satisfies never}`);
+    case "book": return mergeBookEntriesForDedup(existing, incoming);
+    case "document": return mergeDocumentEntriesForDedup(existing, incoming);
+    case "idea": return mergeIdeaEntriesForDedup(existing, incoming);
   }
+}
+
+async function updateDedupRecord(tx: DedupTransaction, userId: number, record: DedupComparableRecord, fields: Record<string, any>) {
+  const table = dedupTables[record.module];
+  await tx.update(table).set({ ...fields, updatedAt: new Date() }).where(and(eq(table.userId, userId), eq(table.id, record.id)));
+}
+
+async function preserveDedupSemanticLinks(tx: DedupTransaction, userId: number, canonical: DedupComparableRecord, targetIds: Set<number>) {
+  if (canonical.module !== "lexicon" && canonical.module !== "document") return;
+  const affectedIds = [canonical.id, ...Array.from(targetIds)];
+  const links = await tx.select().from(semanticLinks).where(and(
+    eq(semanticLinks.userId, userId),
+    or(
+      and(eq(semanticLinks.sourceType, canonical.module), or(...affectedIds.map(id => eq(semanticLinks.sourceId, id)))),
+      and(eq(semanticLinks.targetType, canonical.module), or(...affectedIds.map(id => eq(semanticLinks.targetId, id)))),
+    ),
+  )).for("update");
+  // Prefer an existing canonical edge when a remapped edge would duplicate it.
+  links.sort((left, right) => {
+    const changed = (link: typeof left) => Number((link.sourceType === canonical.module && targetIds.has(link.sourceId)) || (link.targetType === canonical.module && targetIds.has(link.targetId)));
+    return changed(left) - changed(right) || left.id - right.id;
+  });
+  const seen = new Set<string>();
+  for (const link of links) {
+    const sourceId = link.sourceType === canonical.module && targetIds.has(link.sourceId) ? canonical.id : link.sourceId;
+    const targetId = link.targetType === canonical.module && targetIds.has(link.targetId) ? canonical.id : link.targetId;
+    const changed = sourceId !== link.sourceId || targetId !== link.targetId;
+    const key = JSON.stringify([link.sourceType, sourceId, link.targetType, targetId, link.linkType]);
+    if ((changed && link.sourceType === link.targetType && sourceId === targetId) || seen.has(key)) {
+      await tx.delete(semanticLinks).where(and(eq(semanticLinks.userId, userId), eq(semanticLinks.id, link.id)));
+      continue;
+    }
+    seen.add(key);
+    if (changed) await tx.update(semanticLinks).set({ sourceId, targetId }).where(and(eq(semanticLinks.userId, userId), eq(semanticLinks.id, link.id)));
+  }
+}
+
+async function preserveDedupTags(tx: DedupTransaction, canonical: DedupComparableRecord, targetIds: Set<number>) {
+  if (canonical.module !== "lexicon" && canonical.module !== "document") return;
+  const ids = [canonical.id, ...Array.from(targetIds)];
+  const rows = await tx.select().from(entryTags).where(and(
+    eq(entryTags.entryType, canonical.module), or(...ids.map(id => eq(entryTags.entryId, id))),
+  )).for("update");
+  rows.sort((left, right) => Number(targetIds.has(left.entryId)) - Number(targetIds.has(right.entryId)) || left.id - right.id);
+  const seen = new Set<number>();
+  for (const row of rows) {
+    if (seen.has(row.tagId)) await tx.delete(entryTags).where(eq(entryTags.id, row.id));
+    else {
+      seen.add(row.tagId);
+      if (targetIds.has(row.entryId)) await tx.update(entryTags).set({ entryId: canonical.id }).where(eq(entryTags.id, row.id));
+    }
+  }
+}
+
+async function rewriteEmbeddedDedupReferences(tx: DedupTransaction, userId: number, module: DedupModule, targetIds: Set<number>, canonicalId?: number) {
+  // These are the current typed record references. Free text and malformed legacy
+  // payloads are left untouched; in particular, notebook IDs are not Commonplace IDs.
+  for (const table of [projects, tasks, ideas]) {
+    const rows = await tx.select().from(table).where(eq(table.userId, userId)).for("update");
+    for (const row of rows) {
+      if (!row.linkedEntries) continue;
+      let entries: unknown;
+      try { entries = JSON.parse(row.linkedEntries); } catch { continue; }
+      if (!Array.isArray(entries)) continue;
+      let changed = false;
+      const next = entries.flatMap(entry => {
+        if (!entry || typeof entry !== "object" || !targetIds.has(entry.id) || (entry.type !== module && !(module === "document" && entry.type === "documents"))) return [entry];
+        changed = true;
+        return canonicalId === undefined ? [] : [{ ...entry, id: canonicalId }];
+      });
+      if (!changed) continue;
+      const unique = Array.from(new Map(next.map(entry => [JSON.stringify(entry), entry])).values());
+      await tx.update(table).set({ linkedEntries: JSON.stringify(unique), updatedAt: new Date() }).where(and(eq(table.userId, userId), eq(table.id, row.id)));
+    }
+  }
+}
+
+async function deleteDedupRecord(tx: DedupTransaction, userId: number, record: DedupComparableRecord) {
+  const table = dedupTables[record.module];
+  if (record.module === "lexicon" || record.module === "document") {
+    await tx.delete(semanticLinks).where(and(eq(semanticLinks.userId, userId), or(
+      and(eq(semanticLinks.sourceType, record.module), eq(semanticLinks.sourceId, record.id)),
+      and(eq(semanticLinks.targetType, record.module), eq(semanticLinks.targetId, record.id)),
+    )));
+    await tx.delete(entryTags).where(and(eq(entryTags.entryType, record.module), eq(entryTags.entryId, record.id)));
+  }
+  await tx.delete(table).where(and(eq(table.userId, userId), eq(table.id, record.id)));
 }
 
 export async function applyDeduplicationAction(userId: number, input: DeduplicationApplyInput) {
-  const records = await listDedupComparableRecords(userId);
-  const recordMap = new Map(records.map((record) => [record.dedupKey, record]));
-  const canonical = recordMap.get(input.canonicalKey);
-  if (!canonical) {
-    throw new Error("Canonical record not found");
-  }
-  const { targets, skippedTargetKeys } = partitionExistingDedupTargets(records, input.targetKeys);
+  parseDedupKey(input.canonicalKey);
+  const targetKeys = Array.from(new Set(input.targetKeys));
+  targetKeys.forEach(parseDedupKey);
+  if (targetKeys.includes(input.canonicalKey)) throw new Error("The canonical record cannot also be a target");
+  if (!targetKeys.length) throw new Error("Select at least one target record");
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
 
-  if (targets.length === 0) {
+  return db.transaction(async tx => {
+    const records: DedupComparableRecord[] = [];
+    // Stable locking order avoids inversions between concurrent resolution requests.
+    const lockedKeys = [input.canonicalKey, ...targetKeys].sort((left, right) => {
+      const a = parseDedupKey(left), b = parseDedupKey(right);
+      return a.module.localeCompare(b.module) || a.id - b.id;
+    });
+    for (const key of lockedKeys) {
+      const record = await loadLockedDedupRecord(tx, userId, key);
+      if (record) records.push(record);
+    }
+    const canonical = records.find(record => record.dedupKey === input.canonicalKey);
+    if (!canonical) throw new Error("Canonical record not found; no records were changed");
+    const { targets, skippedTargetKeys } = partitionExistingDedupTargets(records, targetKeys);
+    const sameModule = targets.every(target => target.module === canonical.module);
+    if (input.action === "merge" && !sameModule) throw new Error("Merge actions are only allowed within the same module");
+    if (input.action === "archive" && targets.some(target => !target.archivable)) throw new Error("Archive is not supported for one or more selected records");
+
+    if (input.action === "merge" && targets.length) {
+      let accumulated = canonical.raw;
+      let fields: Record<string, any> = {};
+      for (const target of targets) {
+        fields = mergeDedupFields(canonical.module, accumulated, target.raw);
+        accumulated = { ...accumulated, ...fields };
+      }
+      await updateDedupRecord(tx, userId, canonical, fields);
+      const targetIds = new Set(targets.map(target => target.id));
+      await preserveDedupSemanticLinks(tx, userId, canonical, targetIds);
+      await preserveDedupTags(tx, canonical, targetIds);
+      await rewriteEmbeddedDedupReferences(tx, userId, canonical.module, targetIds, canonical.id);
+      for (const target of targets) await deleteDedupRecord(tx, userId, target);
+    } else if (input.action === "archive") {
+      for (const target of targets) await updateDedupRecord(tx, userId, target, target.module === "commonplace" ? { isArchived: true } : { status: "archived" });
+    } else if (input.action === "delete") {
+      for (const module of Array.from(new Set(targets.map(target => target.module)))) {
+        await rewriteEmbeddedDedupReferences(tx, userId, module, new Set(targets.filter(target => target.module === module).map(target => target.id)));
+      }
+      for (const target of targets) await deleteDedupRecord(tx, userId, target);
+    }
+
     return {
       success: true as const,
       action: input.action,
       canonicalKey: input.canonicalKey,
-      targetKeys: [],
+      targetKeys: targets.map(target => target.dedupKey),
       skippedTargetKeys,
-      sameModule: true,
-      updatedCount: 0,
-      archivedCount: 0,
-      deletedCount: 0,
+      sameModule,
+      updatedCount: input.action === "merge" ? targets.length : 0,
+      archivedCount: input.action === "archive" ? targets.length : 0,
+      deletedCount: input.action === "merge" || input.action === "delete" ? targets.length : 0,
     };
-  }
-
-  const allRecords = [canonical, ...targets];
-  const sameModule = new Set(allRecords.map((record) => record.module)).size === 1;
-
-  if (input.action === "merge" && !sameModule) {
-    throw new Error("Merge actions are only allowed when all selected records belong to the same module");
-  }
-
-  let updatedCount = 0;
-  let archivedCount = 0;
-  let deletedCount = 0;
-
-  if (input.action === "merge") {
-    for (const target of targets) {
-      await mergeIntoCanonicalRecord(userId, canonical, target);
-      updatedCount += 1;
-      deletedCount += 1;
-    }
-  }
-
-  if (input.action === "archive") {
-    for (const target of targets) {
-      await archiveDedupRecord(userId, target);
-      archivedCount += 1;
-    }
-  }
-
-  if (input.action === "delete") {
-    for (const target of targets) {
-      await deleteDedupRecord(userId, target);
-      deletedCount += 1;
-    }
-  }
-
-  return {
-    success: true as const,
-    action: input.action,
-    canonicalKey: input.canonicalKey,
-    targetKeys: targets.map((target) => target.dedupKey),
-    skippedTargetKeys,
-    sameModule,
-    updatedCount,
-    archivedCount,
-    deletedCount,
-  };
+  });
 }
 
 type AtelierActivityRecord = {

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { v4 as uuidv4 } from "uuid";
 import { trpc } from "@/lib/trpc";
 import { AIChatBox, type Message } from "@/components/AIChatBox";
 import InsightPanel from "@/components/InsightPanel";
+import RecordLinks from "@/components/RecordLinks";
 import SynthesisAction from "@/components/SynthesisAction";
 import CategorySelect from "@/components/CategorySelect";
 import { Button } from "@/components/ui/button";
@@ -60,6 +61,7 @@ type InsertableReference = {
 export default function Documents() {
   const utils = trpc.useUtils();
   const [, setLocation] = useLocation();
+  const search = useSearch();
   const [showForm, setShowForm] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
@@ -100,6 +102,12 @@ export default function Documents() {
     { id: selectedDocId! },
     { enabled: selectedDocId !== null }
   );
+
+  useEffect(() => {
+    const value = new URLSearchParams(search).get("documentId");
+    const id = value && /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+    setSelectedDocId(Number.isSafeInteger(id) ? id : null);
+  }, [search]);
 
   useEffect(() => {
     if (selectedDoc) {
@@ -154,6 +162,7 @@ export default function Documents() {
       if (selectedDocId) {
         await Promise.all([
           utils.links.list.invalidate({ sourceType: "document", sourceId: selectedDocId }),
+          utils.links.forRecord.invalidate(),
           utils.documents.linkedReferences.invalidate({ id: selectedDocId }),
         ]);
       }
@@ -631,6 +640,7 @@ export default function Documents() {
                     )}
                   </div>
                 </Card>
+                <RecordLinks recordType="document" recordId={selectedDocId} />
               </aside>
 
               <aside className="space-y-6 xl:col-span-1 2xl:col-span-1">

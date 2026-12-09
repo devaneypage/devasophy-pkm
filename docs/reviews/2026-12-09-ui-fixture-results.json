@@ -1,0 +1,23 @@
+{
+  "viewports": [
+    "1440x1000",
+    "390x844"
+  ],
+  "routes": [
+    "/documents?documentId=1",
+    "/lexicon/2",
+    "/notebook/3"
+  ],
+  "api_requests_intercepted": 44,
+  "telemetry_requests_blocked": 8,
+  "real_api_access": 0,
+  "page_errors": [],
+  "screenshots": [
+    "/home/ubuntu/reports/pkm-review-ui/desktop-document.png",
+    "/home/ubuntu/reports/pkm-review-ui/desktop-lexicon.png",
+    "/home/ubuntu/reports/pkm-review-ui/desktop-notebook.png",
+    "/home/ubuntu/reports/pkm-review-ui/mobile-document.png",
+    "/home/ubuntu/reports/pkm-review-ui/mobile-lexicon.png",
+    "/home/ubuntu/reports/pkm-review-ui/mobile-notebook.png"
+  ]
+}

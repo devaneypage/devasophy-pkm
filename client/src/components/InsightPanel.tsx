@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import {
   BrainCircuit,
   CircleHelp,
@@ -13,6 +13,9 @@ import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+
+type ExtractInput = { module: InsightModule; recordId: number };
+type ExtractionRequest = { generation: number; selectionSignature: string };
 
 type InsightPanelProps = {
   module: InsightModule;
@@ -48,25 +51,57 @@ function InsightList({ items }: { items: string[] }) {
 export default function InsightPanel({ module, recordId, sourceTitle, className, compact = false }: InsightPanelProps) {
   const [result, setResult] = useState<InsightExtractionResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const selectionSignature = `${module}:${recordId}`;
+  const currentSelection = useRef(selectionSignature);
+  const requestGeneration = useRef(0);
+  const requests = useRef(new WeakMap<ExtractInput, ExtractionRequest>());
+
+  const isCurrentRequest = (input: ExtractInput) => {
+    const request = requests.current.get(input);
+    return request?.generation === requestGeneration.current && request.selectionSignature === currentSelection.current;
+  };
 
   const extractMutation = trpc.insights.extract.useMutation({
-    onSuccess: (data) => {
+    onSuccess: (data, input) => {
+      if (!isCurrentRequest(input)) return;
+      requests.current.delete(input);
+      setIsAnalyzing(false);
+      if (data.module !== input.module || data.recordId !== input.recordId) {
+        setResult(null);
+        setErrorMessage("The insight response did not match the selected record. Please try again.");
+        return;
+      }
       setResult(data);
       setErrorMessage(null);
     },
-    onError: (error) => {
+    onError: (error, input) => {
+      if (!isCurrentRequest(input)) return;
+      requests.current.delete(input);
+      setIsAnalyzing(false);
       setErrorMessage(error.message || "The insight pass could not be completed.");
     },
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Invalidate every committed transition, including ABA selections and unmounts.
+    currentSelection.current = selectionSignature;
+    requestGeneration.current += 1;
     setResult(null);
     setErrorMessage(null);
-  }, [module, recordId]);
+    setIsAnalyzing(false);
+    return () => { requestGeneration.current += 1; };
+  }, [selectionSignature]);
 
   const extract = () => {
+    if (isAnalyzing) return;
+    const input = { module, recordId };
+    // TanStack returns the original variables to hook callbacks for overlapping requests.
+    // Capture identity before mutate so synchronous completions are safe too.
+    requests.current.set(input, { generation: ++requestGeneration.current, selectionSignature });
     setErrorMessage(null);
-    extractMutation.mutate({ module, recordId });
+    setIsAnalyzing(true);
+    extractMutation.mutate(input);
   };
 
   return (
@@ -92,11 +127,11 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
           <Button
             type="button"
             onClick={extract}
-            disabled={extractMutation.isPending}
+            disabled={isAnalyzing}
             aria-label={`${result ? "Refresh" : "Extract"} insights for ${sourceTitle}`}
             className="insight-action h-10 rounded-full border-2 border-black bg-[#b55af3] px-4 text-white shadow-none hover:bg-[#9f42e3] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {extractMutation.isPending ? (
+            {isAnalyzing ? (
               <>
                 <RefreshCw className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" />
                 Analyzing…
@@ -115,7 +150,11 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
           </Button>
         </div>
 
-        {!result && !extractMutation.isPending && !errorMessage ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          Analysis reads the last saved record, not unsaved editor changes.
+        </p>
+
+        {!result && !isAnalyzing && !errorMessage ? (
           <div className="insight-state rounded-[1.1rem] border border-black/10 bg-[#faf6fd] p-4">
             <p className="text-sm leading-6 text-muted-foreground">
               Analyze this {moduleLabels[module]} on demand. Devanomy will identify its thesis, central insights, themes, open questions, possible connections, and current DIKW level.
@@ -126,7 +165,7 @@ export default function InsightPanel({ module, recordId, sourceTitle, className,
           </div>
         ) : null}
 
-        {extractMutation.isPending ? (
+        {isAnalyzing ? (
           <div role="status" aria-live="polite" className="insight-state rounded-[1.1rem] border border-black/10 bg-[#faf6fd] p-4">
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
               <Sparkles className="h-4 w-4 text-[#6c26b0]" />
